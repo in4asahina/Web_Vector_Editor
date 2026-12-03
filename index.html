@@ -45,13 +45,13 @@ input[type=number],input[type=text],select{background:var(--input);border:1px so
 input[type=number]{width:62px}
 input:focus,select:focus{outline:1px solid var(--accent)}
 /* ツールバー */
-#toolbar{background:var(--panel);display:flex;flex-wrap:wrap;align-content:flex-start;justify-content:center;padding:3px 1px;gap:0;overflow-y:auto;overflow-x:hidden}
-.tool{width:40px;height:32px;border:0;border-radius:4px;background:none;display:flex;align-items:center;justify-content:center;cursor:default;color:#ddd;flex:none}
+#toolbar{background:var(--panel);display:grid;grid-template-columns:repeat(auto-fill,36px);grid-auto-rows:min-content;align-content:start;justify-content:center;padding:5px 1px;gap:2px;overflow-y:auto;overflow-x:hidden}
+.tool{width:36px;height:30px;border:0;border-radius:4px;background:none;display:flex;align-items:center;justify-content:center;cursor:default;color:#ddd;flex:none}
 .tool:hover{background:#4a4a4a}
 .tool.on{background:#1d1d1d;color:#fff;box-shadow:inset 0 0 0 1px #555}
-.tool svg{width:25px;height:25px}
-.tsep{flex:0 0 100%;border-top:1px solid #4a4a4a;margin:2px 6px}
-#fswrap{flex:0 0 100%;display:flex;flex-direction:column;align-items:center}
+.tool svg{width:22px;height:22px}
+.tsep{grid-column:1/-1;border-top:1px solid #4a4a4a;margin:3px 4px}
+#fswrap{grid-column:1/-1;display:flex;flex-direction:column;align-items:flex-start;padding-left:0}
 #fsw{position:relative;width:40px;height:40px;margin-top:5px;flex:none}
 #fsw .sw{position:absolute;width:24px;height:24px;border:1px solid #111;cursor:default}
 #fsw .fill{left:2px;top:2px;z-index:2}
@@ -313,7 +313,7 @@ kbd{background:#2a2a2a;border:1px solid #555;border-radius:3px;padding:0 4px;fon
       <div class="row"><span class="lab">不透明度</span><input type="range" id="opacityR" min="0" max="100"><input type="number" id="opacityN" min="0" max="100" style="width:50px">%</div>
     </div></details>
     <details open id="pStroke"><summary>線</summary><div class="pbody">
-      <div class="row"><span class="lab">線幅</span><input type="number" id="strokeW" min="0" step="0.5"> px</div>
+      <div class="row"><span class="lab">線幅</span><input type="number" id="strokeW" min="0" step="0.5" title="線の太さ（ポイント）。▲▼で 0.5pt ずつ"> pt</div>
       <div class="row"><span class="lab">線端</span><select id="lineCap"><option value="butt">なし（バット）</option><option value="round">丸型</option><option value="square">突出（スクエア）</option></select></div>
       <div class="row"><span class="lab">角の形状</span><select id="lineJoin"><option value="miter">マイター</option><option value="round">ラウンド</option><option value="bevel">ベベル</option></select></div>
       <div class="row"><span class="lab">破線</span><input type="text" id="dash" placeholder="例: 6 3（空欄=実線）" style="flex:1;min-width:0;width:100%"></div>
@@ -5517,8 +5517,27 @@ T.maxFilter = (f, W, H, r) => {
 };
 /* 紙の影・明るさのむらをならす（背景を推定して割る） */
 T.flatten = (lum, W, H) => {
-  const r = Math.max(4, Math.round(Math.max(W, H)/60)); const bg = T.boxBlur(T.maxFilter(lum, W, H, Math.max(2, r >> 1)), W, H, r, 2);
-  const out = new Float32Array(lum.length); for (let i = 0; i < lum.length; i++) out[i] = Math.min(1, lum[i]/Math.max(0.05, bg[i])); return out;
+  // 紙の明るさを「なめらかな曲面（2次式）」で推定して割る。明るいブロックだけを使うので、大きな黒い形があっても中が白くならない
+  const G = Math.max(6, Math.min(32, Math.round(Math.max(W, H)/24))), gw = Math.ceil(W/G), gh = Math.ceil(H/G), pts = [];
+  for (let gy = 0; gy < gh; gy++) for (let gx = 0; gx < gw; gx++) {
+    const vals = []; const x0 = gx*G, y0 = gy*G, x1 = Math.min(W, x0 + G), y1 = Math.min(H, y0 + G), st = Math.max(1, Math.floor(G/12));
+    for (let y = y0; y < y1; y += st) for (let x = x0; x < x1; x += st) vals.push(lum[y*W + x]);
+    if (!vals.length) continue; vals.sort((a, b) => a - b); pts.push([(x0 + x1)/2/W - 0.5, (y0 + y1)/2/H - 0.5, vals[Math.floor(vals.length*0.92)]]);
+  }
+  const basis = (x, y) => [1, x, y, x*x, x*y, y*y];
+  const fit = P2 => { const A = Array.from({ length: 6 }, () => new Float64Array(7)); for (const [x, y, z] of P2) { const b = basis(x, y); for (let i = 0; i < 6; i++) { for (let j = 0; j < 6; j++) A[i][j] += b[i]*b[j]; A[i][6] += b[i]*z; } }
+    for (let i = 0; i < 6; i++) A[i][i] += 1e-6;
+    for (let c = 0; c < 6; c++) { let m = c; for (let r = c + 1; r < 6; r++) if (Math.abs(A[r][c]) > Math.abs(A[m][c])) m = r; [A[c], A[m]] = [A[m], A[c]]; const pv = A[c][c] || 1e-12; for (let r = 0; r < 6; r++) if (r !== c) { const f = A[r][c]/pv; for (let k = c; k < 7; k++) A[r][k] -= f*A[c][k]; } }
+    return A.map((row, i) => row[6]/(row[i] || 1e-12)); };
+  const ev = (cf, x, y) => { const b = basis(x, y); let v = 0; for (let i = 0; i < 6; i++) v += cf[i]*b[i]; return v; };
+  if (pts.length < 8) return lum;
+  // 明るいブロック（紙）だけで推定：暗いブロック（インク・黒い形）を外しながら3回やり直す
+  const zs = pts.map(q => q[2]).sort((a, b) => a - b), top = zs[Math.floor(zs.length*0.85)];
+  let use = pts.filter(q => q[2] > top - 0.35), cf = fit(use.length >= 8 ? use : pts);
+  for (let it = 0; it < 3; it++) { const u2 = pts.filter(q => q[2] >= ev(cf, q[0], q[1]) - 0.06); if (u2.length < 8) break; use = u2; cf = fit(use); }
+  const out = new Float32Array(lum.length);
+  for (let y = 0; y < H; y++) { const yy = (y + 0.5)/H - 0.5; for (let x = 0; x < W; x++) { const bg = Math.max(0.15, Math.min(1.2, ev(cf, (x + 0.5)/W - 0.5, yy))); out[y*W + x] = Math.min(1, lum[y*W + x]/bg); } }
+  return out;
 };
 T.otsu = f => {
   const hist = new Float64Array(256); for (let i = 0; i < f.length; i++) hist[Math.max(0, Math.min(255, Math.round(f[i]*255)))]++;
@@ -5526,23 +5545,87 @@ T.otsu = f => {
   let sB = 0, wB = 0, best = 0, th = 128; for (let t = 0; t < 256; t++) { wB += hist[t]; if (!wB) continue; const wF = tot - wB; if (!wF) break; sB += t*hist[t]; const mB = sB/wB, mF = (sum - sB)/wF, v = wB*wF*(mB - mF)*(mB - mF); if (v > best) { best = v; th = t; } }
   return (th + 0.5)/255;
 };
+/* インクのしきい値：線画に「中間の明るさの平らな塗り」（色付きイラストなど）があるときは、いちばん暗いインクだけを選ぶ */
+T.inkThreshold = f => {
+  const t2 = T.otsu(f), hist = new Float64Array(256); for (let i = 0; i < f.length; i++) hist[Math.max(0, Math.min(255, Math.round(f[i]*255)))]++;
+  const P = new Float64Array(257), S = new Float64Array(257), Q = new Float64Array(257); for (let i = 0; i < 256; i++) { P[i + 1] = P[i] + hist[i]; S[i + 1] = S[i] + i*hist[i]; Q[i + 1] = Q[i] + i*i*hist[i]; }
+  const tot = P[256]; if (!tot) return t2; const cls = (a, b) => { const w = P[b] - P[a]; return w ? [w, (S[b] - S[a])/w, Math.sqrt(Math.max(0, (Q[b] - Q[a])/w - ((S[b] - S[a])/w)**2))] : [0, 0, 0]; };
+  let best = -1, A = 0, B = 0;
+  for (let a = 1; a < 255; a++) for (let b = a + 1; b < 256; b++) { const c0 = cls(0, a), c1 = cls(a, b), c2 = cls(b, 256); if (!c0[0] || !c1[0] || !c2[0]) continue; const v = c0[0]*c0[1]**2 + c1[0]*c1[1]**2 + c2[0]*c2[1]**2; if (v > best) { best = v; A = a; B = b; } }
+  if (best < 0) return t2; const c0 = cls(0, A), c1 = cls(A, B);
+  // 中間の組が「平らな塗り」（ばらつきが小さく、ある程度の面積で、インクより十分明るく、紙ほど明るくない）なら、インクと塗りの間で切る
+  if (c0[0]/tot > 0.003 && c1[0]/tot > 0.03 && c1[2] < 18 && c1[1] - c0[1] > 64 && c1[1] < 0.86*255) return (A - 0.5)/255;
+  return t2;
+};
 /* k-means 減色（透明は 255） */
+const kmeansC = (sample, init, iters = 12) => {
+  const d2 = (a, b) => (a[0] - b[0])**2 + (a[1] - b[1])**2 + (a[2] - b[2])**2; let C;
+  if (Array.isArray(init)) C = init.map(c => c.slice());
+  else { C = [sample[Math.floor(sample.length/2)].slice()]; const dist = sample.map(s => d2(s, C[0]));
+    let seed = 12345; const rnd = () => (seed = (seed*1103515245 + 12345) & 0x7fffffff)/0x7fffffff;
+    while (C.length < Math.min(init, sample.length)) { const tot = dist.reduce((s, v) => s + v, 0); if (!tot) break; let r = rnd()*tot, j = 0; while (j < dist.length - 1 && (r -= dist[j]) > 0) j++; C.push(sample[j].slice()); for (let i = 0; i < sample.length; i++) dist[i] = Math.min(dist[i], d2(sample[i], C[C.length - 1])); } }
+  let cnt = C.map(() => 0);
+  for (let it = 0; it < iters; it++) {
+    const acc = C.map(() => [0, 0, 0, 0]);
+    for (const s of sample) { let bi = 0, bd = Infinity; for (let c = 0; c < C.length; c++) { const d = d2(s, C[c]); if (d < bd) { bd = d; bi = c; } } const a = acc[bi]; a[0] += s[0]; a[1] += s[1]; a[2] += s[2]; a[3]++; }
+    let moved = 0; acc.forEach((a, c) => { if (a[3]) { const n = [a[0]/a[3], a[1]/a[3], a[2]/a[3]]; moved += d2(n, C[c]); C[c] = n; } }); cnt = acc.map(a => a[3]); if (moved < 0.5) break;
+  }
+  return { C, cnt };
+};
 T.kmeans = (px, W, H, k, iters = 12) => {
   const N = W*H, sample = []; const step = Math.max(1, Math.floor(N/30000));
   for (let i = 0; i < N; i += step) if (px[i*4 + 3] >= 128) sample.push([px[i*4], px[i*4 + 1], px[i*4 + 2]]);
   if (!sample.length) return { centers: [], labels: new Uint8Array(N).fill(255) };
-  const d2 = (a, b) => (a[0] - b[0])**2 + (a[1] - b[1])**2 + (a[2] - b[2])**2;
-  // k-means++（決まった順序で）
-  const C = [sample[Math.floor(sample.length/2)].slice()]; const dist = sample.map(s => d2(s, C[0]));
-  let seed = 12345; const rnd = () => (seed = (seed*1103515245 + 12345) & 0x7fffffff)/0x7fffffff;
-  while (C.length < Math.min(k, sample.length)) { const tot = dist.reduce((s, v) => s + v, 0); if (!tot) break; let r = rnd()*tot, j = 0; while (j < dist.length - 1 && (r -= dist[j]) > 0) j++; C.push(sample[j].slice()); for (let i = 0; i < sample.length; i++) dist[i] = Math.min(dist[i], d2(sample[i], C[C.length - 1])); }
-  for (let it = 0; it < iters; it++) {
-    const acc = C.map(() => [0, 0, 0, 0]);
-    for (const s of sample) { let bi = 0, bd = Infinity; for (let c = 0; c < C.length; c++) { const d = d2(s, C[c]); if (d < bd) { bd = d; bi = c; } } const a = acc[bi]; a[0] += s[0]; a[1] += s[1]; a[2] += s[2]; a[3]++; }
-    let moved = 0; acc.forEach((a, c) => { if (a[3]) { const n = [a[0]/a[3], a[1]/a[3], a[2]/a[3]]; moved += d2(n, C[c]); C[c] = n; } }); if (moved < 0.5) break;
-  }
+  const d2 = (a, b) => (a[0] - b[0])**2 + (a[1] - b[1])**2 + (a[2] - b[2])**2; const { C } = kmeansC(sample, k, iters);
   const labels = new Uint8Array(N);
   for (let i = 0; i < N; i++) { if (px[i*4 + 3] < 128) { labels[i] = 255; continue; } const s = [px[i*4], px[i*4 + 1], px[i*4 + 2]]; let bi = 0, bd = Infinity; for (let c = 0; c < C.length; c++) { const d = d2(s, C[c]); if (d < bd) { bd = d; bi = c; } } labels[i] = bi; }
+  return { centers: C, labels };
+};
+/* 平らな面（色が一様な部分）の判定 */
+T.flatMask = (px, W, H, lim = 24) => {
+  const N = W*H, flat = new Uint8Array(N); let nOp = 0, nFlat = 0;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = y*W + x; if (px[i*4 + 3] < 128) continue; nOp++; if (px[i*4 + 3] < 250) continue; let ok = true;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue; const j = yy*W + xx; if (px[j*4 + 3] < 250 || Math.abs(px[i*4] - px[j*4]) + Math.abs(px[i*4 + 1] - px[j*4 + 1]) + Math.abs(px[i*4 + 2] - px[j*4 + 2]) > lim) { ok = false; break; } }
+    if (ok) { flat[i] = 1; nFlat++; } }
+  return { flat, nOp, nFlat };
+};
+/* カラーのイラストらしさ（平らで彩度のある面が多い） */
+T.isColorIllust = (px, W, H) => {
+  const { flat, nOp, nFlat } = T.flatMask(px, W, H); if (!nOp || nFlat < nOp*0.5) return false; let sat = 0;
+  for (let i = 0; i < W*H; i++) if (flat[i]) { const r = px[i*4], g = px[i*4 + 1], b = px[i*4 + 2]; if (Math.max(r, g, b) - Math.min(r, g, b) >= 40) sat++; }
+  return sat > nOp*0.08;
+};
+/* 減色（イラスト向け）：平らな面だけで色を決め、境目のアンチエイリアスは「となりの2色のどちらに近いか」で振り分ける。k=0 で色数自動 */
+T.colorLabels = (px, W, H, k) => {
+  const N = W*H, { flat, nOp, nFlat } = T.flatMask(px, W, H); if (nFlat < 200 || nFlat < nOp*0.3) return null;
+  const sample = [], step = Math.max(1, Math.floor(nFlat/40000)); let c0 = 0; for (let i = 0; i < N; i++) if (flat[i] && (c0++ % step) === 0) sample.push([px[i*4], px[i*4 + 1], px[i*4 + 2]]);
+  const d2 = (a, b) => (a[0] - b[0])**2 + (a[1] - b[1])**2 + (a[2] - b[2])**2; let C;
+  if (k > 0) { const r = kmeansC(sample, k); let items = r.C.map((c, i) => ({ c, n: r.cnt[i] })).filter(o => o.n > 0); // ほぼ同じ色はまとめる
+    for (;;) { let bi = -1, bj = -1, bd = 18*18; for (let i = 0; i < items.length; i++) for (let j = i + 1; j < items.length; j++) { const d = d2(items[i].c, items[j].c); if (d < bd) { bd = d; bi = i; bj = j; } }
+      if (bi < 0) break; const a = items[bi], b = items[bj], n = a.n + b.n; a.c = a.c.map((v, q) => (v*a.n + b.c[q]*b.n)/n); a.n = n; items.splice(bj, 1); }
+    C = items.map(o => o.c); }
+  else { // 色数自動：多めに分けてから、近い色をまとめ、ごく少ない色を外す
+    let { C: c1, cnt } = kmeansC(sample, 20); let items = c1.map((c, i) => ({ c, n: cnt[i] })).filter(o => o.n > 0);
+    for (;;) { let bi = -1, bj = -1, bd = 22*22; for (let i = 0; i < items.length; i++) for (let j = i + 1; j < items.length; j++) { const d = d2(items[i].c, items[j].c); if (d < bd) { bd = d; bi = i; bj = j; } }
+      if (bi < 0) break; const a = items[bi], b = items[bj], n = a.n + b.n; a.c = a.c.map((v, q) => (v*a.n + b.c[q]*b.n)/n); a.n = n; items.splice(bj, 1); }
+    const minN = sample.length*0.0015; items = items.filter(o => o.n >= minN); if (!items.length) return null;
+    const r2 = kmeansC(sample, items.map(o => o.c), 6); items = r2.C.map((c, i) => ({ c, n: r2.cnt[i] })).filter(o => o.n > 0);
+    for (;;) { let bi = -1, bj = -1, bd = 22*22; for (let i = 0; i < items.length; i++) for (let j = i + 1; j < items.length; j++) { const d = d2(items[i].c, items[j].c); if (d < bd) { bd = d; bi = i; bj = j; } }
+      if (bi < 0) break; const a = items[bi], b = items[bj], n = a.n + b.n; a.c = a.c.map((v, q) => (v*a.n + b.c[q]*b.n)/n); a.n = n; items.splice(bj, 1); }
+    C = items.map(o => o.c);
+  }
+  const labels = new Uint8Array(N).fill(255), near = s => { let bi = 0, bd = Infinity; for (let c = 0; c < C.length; c++) { const d = d2(s, C[c]); if (d < bd) { bd = d; bi = c; } } return bi; };
+  for (let i = 0; i < N; i++) if (flat[i]) labels[i] = near([px[i*4], px[i*4 + 1], px[i*4 + 2]]);
+  const cand = [];
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = y*W + x; if (flat[i] || px[i*4 + 3] < 128) continue; const p = [px[i*4], px[i*4 + 1], px[i*4 + 2]];
+    cand.length = 0; for (let R = 3; R <= 9 && !cand.length; R += 3) for (let yy = Math.max(0, y - R); yy <= Math.min(H - 1, y + R); yy++) for (let xx = Math.max(0, x - R); xx <= Math.min(W - 1, x + R); xx++) { const j = yy*W + xx; if (flat[j] && cand.indexOf(labels[j]) < 0) cand.push(labels[j]); }
+    if (!cand.length) { labels[i] = near(p); continue; }
+    let best = Infinity, lab = cand[0];
+    for (let a = 0; a < cand.length; a++) { const A = C[cand[a]]; const r0 = d2(p, A); if (r0 < best) { best = r0; lab = cand[a]; }
+      for (let b = a + 1; b < cand.length; b++) { const Bc = C[cand[b]], v = [Bc[0] - A[0], Bc[1] - A[1], Bc[2] - A[2]], vv = v[0]*v[0] + v[1]*v[1] + v[2]*v[2]; if (!vv) continue;
+        const t = Math.max(0, Math.min(1, ((p[0] - A[0])*v[0] + (p[1] - A[1])*v[1] + (p[2] - A[2])*v[2])/vv)), r = d2(p, [A[0] + t*v[0], A[1] + t*v[1], A[2] + t*v[2]]);
+        if (r < best - 1e-6) { best = r; lab = t < 0.5 ? cand[a] : cand[b]; } } }
+    labels[i] = lab; }
   return { centers: C, labels };
 };
 
@@ -5564,7 +5647,7 @@ T.contours = (v, W, H, t) => {
       case 10: if ((tl + tr + br + bl)/4 >= t) { link(T_, R); link(L, B); } else { link(L, T_); link(B, R); } break;
     }
   }
-  const pt = e => { const k = e >> 1, i = k % NW, j = (k - i)/NW; if (!(e & 1)) { const a = F[j*NW + i], b = F[j*NW + i + 1], u = b !== a ? (t - a)/(b - a) : 0.5; return [i - 0.5 + u, j - 0.5]; } const a = F[j*NW + i], b = F[(j + 1)*NW + i], u = b !== a ? (t - a)/(b - a) : 0.5; return [i - 0.5, j - 0.5 + u]; };
+  const pt = e => { const k = e >> 1, i = k % NW, j = (k - i)/NW; if (!(e & 1)) { const a = F[j*NW + i], b = F[j*NW + i + 1], u = b !== a ? (t - a)/(b - a) : 0.5; return [i - 1 + u, j - 1]; } const a = F[j*NW + i], b = F[(j + 1)*NW + i], u = b !== a ? (t - a)/(b - a) : 0.5; return [i - 1, j - 1 + u]; }; // パディング1画素を引いて、画素の中心を整数座標に
   const seen = new Uint8Array(NE), loops = [];
   for (let e = 0; e < NE; e++) {
     if (A1[e] < 0 || seen[e]) continue;
@@ -5668,6 +5751,147 @@ T.fit = (poly, closed, o = {}) => {
   if (closed && pts.length > 1) { const l = pts.pop(); pts[0].ix = l.ix; pts[0].iy = l.iy; }
   return pts.length >= (closed ? 3 : 2) ? { closed, pts } : null;
 };
+/* ---------- 高精度フィット（v2）：角の検出・角の補正・直線判定・ベジェ近似 ---------- */
+const D = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+// i から弧長 s だけ進んだ（s<0 なら戻った）点の番号
+const walkIdx = (p, closed, i, s) => { const n = p.length; let acc = 0, j = i; const st = s > 0 ? 1 : -1, tgt = Math.abs(s);
+  for (let g = 0; g < n; g++) { let k = j + st; if (closed) k = (k + n) % n; else if (k < 0 || k >= n) return j; acc += D(p[j], p[k]); j = k; if (acc >= tgt) return j; } return j; };
+const turnDeg = (a, b, c) => { const u = [b[0] - a[0], b[1] - a[1]], v = [c[0] - b[0], c[1] - b[1]]; const lu = Math.hypot(u[0], u[1]), lv = Math.hypot(v[0], v[1]); if (lu < 1e-9 || lv < 1e-9) return 0; return Math.acos(Math.max(-1, Math.min(1, (u[0]*v[0] + u[1]*v[1])/(lu*lv))))*180/Math.PI; };
+function smoothPinned(p, closed, passes, pin) { // pin: Set of indexes that do not move
+  let a = p.map(q => q.slice()); const n = a.length; if (n < 3) return a;
+  for (let k = 0; k < passes; k++) { const b = a.map(q => q.slice()); for (let i = 0; i < n; i++) { if ((!closed && (i === 0 || i === n - 1)) || (pin && pin.has(i))) continue; const pr = a[(i - 1 + n) % n], nx = a[(i + 1) % n]; b[i][0] = (pr[0] + 2*a[i][0] + nx[0])/4; b[i][1] = (pr[1] + 2*a[i][1] + nx[1])/4; } a = b; }
+  return a;
+}
+function lineFit(pts) { // 最小二乗（主成分）で直線：点と方向
+  const n = pts.length; let mx = 0, my = 0; for (const q of pts) { mx += q[0]; my += q[1]; } mx /= n; my /= n;
+  let sxx = 0, syy = 0, sxy = 0; for (const q of pts) { const dx = q[0] - mx, dy = q[1] - my; sxx += dx*dx; syy += dy*dy; sxy += dx*dy; }
+  const th = 0.5*Math.atan2(2*sxy, sxx - syy); return { p: [mx, my], d: [Math.cos(th), Math.sin(th)] };
+}
+const intersect = (L1, L2) => { const den = L1.d[0]*L2.d[1] - L1.d[1]*L2.d[0]; if (Math.abs(den) < 1e-6) return null; const t = ((L2.p[0] - L1.p[0])*L2.d[1] - (L2.p[1] - L1.p[1])*L2.d[0])/den; return [L1.p[0] + t*L1.d[0], L1.p[1] + t*L1.d[1]]; };
+/* Schneider 法（接線を弧長でならして推定） */
+const bz = (b, t) => { const u = 1 - t; return [u*u*u*b[0][0] + 3*u*u*t*b[1][0] + 3*u*t*t*b[2][0] + t*t*t*b[3][0], u*u*u*b[0][1] + 3*u*u*t*b[1][1] + 3*u*t*t*b[2][1] + t*t*t*b[3][1]]; };
+const bzD1 = (b, t) => { const u = 1 - t; return [3*(u*u*(b[1][0] - b[0][0]) + 2*u*t*(b[2][0] - b[1][0]) + t*t*(b[3][0] - b[2][0])), 3*(u*u*(b[1][1] - b[0][1]) + 2*u*t*(b[2][1] - b[1][1]) + t*t*(b[3][1] - b[2][1]))]; };
+const bzD2 = (b, t) => { const u = 1 - t; return [6*(u*(b[2][0] - 2*b[1][0] + b[0][0]) + t*(b[3][0] - 2*b[2][0] + b[1][0])), 6*(u*(b[2][1] - 2*b[1][1] + b[0][1]) + t*(b[3][1] - 2*b[2][1] + b[1][1]))]; };
+function genBez(d, f, l, u, t1, t2) {
+  const p0 = d[f], p3 = d[l]; let c00 = 0, c01 = 0, c11 = 0, x0 = 0, x1 = 0;
+  for (let i = f; i <= l; i++) { const t = u[i - f], m = 1 - t, b0 = m*m*m, b1 = 3*m*m*t, b2 = 3*m*t*t, b3 = t*t*t; const a1 = [t1[0]*b1, t1[1]*b1], a2 = [t2[0]*b2, t2[1]*b2];
+    c00 += a1[0]*a1[0] + a1[1]*a1[1]; c01 += a1[0]*a2[0] + a1[1]*a2[1]; c11 += a2[0]*a2[0] + a2[1]*a2[1];
+    const tx = d[i][0] - (p0[0]*(b0 + b1) + p3[0]*(b2 + b3)), ty = d[i][1] - (p0[1]*(b0 + b1) + p3[1]*(b2 + b3)); x0 += a1[0]*tx + a1[1]*ty; x1 += a2[0]*tx + a2[1]*ty; }
+  const det = c00*c11 - c01*c01, seg = D(p0, p3); let al = det ? (x0*c11 - x1*c01)/det : 0, ar = det ? (c00*x1 - c01*x0)/det : 0;
+  if (!(al > seg*1e-3) || !(ar > seg*1e-3) || al > seg*2 || ar > seg*2) { al = ar = seg/3; }
+  return [p0, [p0[0] + t1[0]*al, p0[1] + t1[1]*al], [p3[0] + t2[0]*ar, p3[1] + t2[1]*ar], p3];
+}
+function chordU(d, f, l) { const u = [0]; for (let i = f + 1; i <= l; i++) u.push(u[u.length - 1] + D(d[i], d[i - 1])); const L = u[u.length - 1] || 1; return u.map(v => v/L); }
+function maxErr(d, f, l, b, u) { let m = 0, s = (f + l) >> 1; for (let i = f + 1; i < l; i++) { const q = bz(b, u[i - f]), e = (q[0] - d[i][0])**2 + (q[1] - d[i][1])**2; if (e > m) { m = e; s = i; } } return [m, s]; }
+function reparam(d, f, l, u, b) { return u.map((t, k) => { const p = d[f + k], q = bz(b, t), q1 = bzD1(b, t), q2 = bzD2(b, t); const num = (q[0] - p[0])*q1[0] + (q[1] - p[1])*q1[1], den = q1[0]*q1[0] + q1[1]*q1[1] + (q[0] - p[0])*q2[0] + (q[1] - p[1])*q2[1]; const r = den ? t - num/den : t; return Math.max(0, Math.min(1, r)); }); }
+const unit = v => { const L = Math.hypot(v[0], v[1]); return L > 1e-12 ? [v[0]/L, v[1]/L] : [1, 0]; };
+function tanAt(d, i, dir, span) { // i から dir（+1/-1）方向へ span ほど進んだ点への向き
+  let acc = 0, j = i; while (acc < span) { const k = j + dir; if (k < 0 || k >= d.length) break; acc += D(d[j], d[k]); j = k; } return unit([d[j][0] - d[i][0], d[j][1] - d[i][1]]); }
+function fitSeg(d, f, l, t1, t2, err2, out, depth) {
+  if (l - f <= 1) { const s = D(d[f], d[l])/3; out.push([d[f], [d[f][0] + t1[0]*s, d[f][1] + t1[1]*s], [d[l][0] + t2[0]*s, d[l][1] + t2[1]*s], d[l]]); return; }
+  let u = chordU(d, f, l), b = genBez(d, f, l, u, t1, t2), [e, s] = maxErr(d, f, l, b, u);
+  if (e < err2) { out.push(b); return; }
+  if (e < err2*25) for (let it = 0; it < 20; it++) { const up = reparam(d, f, l, u, b); b = genBez(d, f, l, up, t1, t2); [e, s] = maxErr(d, f, l, b, up); if (e < err2) { out.push(b); return; } u = up; }
+  if (depth > 30) { out.push(b); return; }
+  s = Math.max(f + 1, Math.min(l - 1, s));
+  const span = Math.min(2.5, D(d[f], d[l])/4 + 0.5); const a = tanAt(d, s, -1, span), c = tanAt(d, s, 1, span); const tc = unit([a[0] - c[0], a[1] - c[1]]); // 分割点の接線（前向き＝ -tc の逆）
+  fitSeg(d, f, s, t1, tc, err2, out, depth + 1); fitSeg(d, s, l, [-tc[0], -tc[1]], t2, err2, out, depth + 1);
+}
+/* 区間の中の「まっすぐな部分」（長さ minLen 以上）を探す */
+function straightParts(run, lineTol, minLen) {
+  const n = run.length, parts = []; if (n < 4) return parts;
+  const cum = [0]; for (let i = 1; i < n; i++) cum.push(cum[i - 1] + D(run[i], run[i - 1]));
+  const ok = (i, j) => { const a = run[i], z = run[j], L = D(a, z); if (L < 1e-9 || cum[j] - cum[i] > L*1.02) return false; const tl = Math.min(lineTol, 0.35); let sum = 0; for (let k = i + 1; k < j; k++) { const q = run[k]; const v = ((z[0] - a[0])*(a[1] - q[1]) - (a[0] - q[0])*(z[1] - a[1]))/L; if (Math.abs(v) > tl) return false; sum += v; } return j - i < 2 || Math.abs(sum/(j - i - 1)) <= 0.025; }; // ゆるい曲線（大きな円など）を直線と間違えないよう、長さに応じて厳しく
+  let i = 0;
+  while (i < n - 2) {
+    let j = i + 1; while (j < n - 1 && cum[j] - cum[i] < minLen) j++;
+    if (cum[j] - cum[i] < minLen || !ok(i, j)) { i++; continue; }
+    let step = 8; while (j < n - 1) { const k = Math.min(n - 1, j + step); if (ok(i, k)) { j = k; step *= 2; } else if (step > 1) step >>= 1; else break; }
+    parts.push([i, j]); i = j;
+  }
+  return parts;
+}
+function fitRun2(run, errPx, lineTol, t1In, t2In) {
+  const n = run.length; if (n < 2) return [];
+  // まっすぐな部分は直線に、その間を曲線に（直線とはなめらかにつなぐ）
+  const sp = n > 16 ? straightParts(run, lineTol, 20) : [];
+  if (sp.length && !(sp.length === 1 && sp[0][0] === 0 && sp[0][1] === n - 1)) {
+    const out = []; let prev = 0, tIn = t1In || null;
+    const lineOf = ([i, j]) => { const L = lineFit(run.slice(i, j + 1)); const pr = q => { const t = (q[0] - L.p[0])*L.d[0] + (q[1] - L.p[1])*L.d[1]; return [L.p[0] + t*L.d[0], L.p[1] + t*L.d[1]]; }; let a = pr(run[i]), z = pr(run[j]); if (i === 0) a = run[0]; if (j === n - 1) z = run[n - 1]; return [a, z]; };
+    for (let k = 0; k < sp.length; k++) {
+      const [i, j] = sp[k]; let [a, z] = lineOf(sp[k]); const dir = unit([z[0] - a[0], z[1] - a[1]]);
+      if (i > prev) { const cr = run.slice(prev, i + 1); if (out.length) cr[0] = out[out.length - 1][3]; cr[cr.length - 1] = a; const t1 = tIn || tanAt(cr, 0, 1, 3), t2 = [-dir[0], -dir[1]]; const o2 = []; fitSeg(cr, 0, cr.length - 1, t1, t2, errPx*errPx, o2, 0); out.push(...o2); }
+      else if (out.length) a = out[out.length - 1][3];
+      out.push([a, a, z, z]); tIn = dir; prev = j;
+    }
+    if (prev < n - 1) { const cr = run.slice(prev); cr[0] = out[out.length - 1][3]; const t2 = t2In || tanAt(cr, cr.length - 1, -1, 3); const o2 = []; fitSeg(cr, 0, cr.length - 1, tIn, t2, errPx*errPx, o2, 0); out.push(...o2); }
+    return out;
+  }
+  const a = run[0], z = run[n - 1], L = D(a, z);
+  if (n === 2) return [[a, a, z, z]];
+  // 直線に近ければ直線
+  let dev = 0; if (L > 1e-9) for (const q of run) { const v = Math.abs((z[0] - a[0])*(a[1] - q[1]) - (a[0] - q[0])*(z[1] - a[1]))/L; if (v > dev) dev = v; }
+  let arc = 0; for (let i = 1; i < n; i++) arc += D(run[i], run[i - 1]);
+  if (L > 1e-9 && dev <= lineTol && arc < L*1.04) return [[a, a, z, z]];
+  const span = Math.min(3, arc/4 + 0.3); const t1 = tanAt(run, 0, 1, span), t2 = tanAt(run, n - 1, -1, span);
+  const out = []; fitSeg(run, 0, n - 1, t1, t2, errPx*errPx, out, 0); return out;
+}
+T.fit2 = (poly, closed, o = {}) => {
+  let p = poly.filter((q, i) => i === 0 || D(q, poly[i - 1]) > 1e-6); if (closed && p.length > 2 && D(p[0], p[p.length - 1]) < 1e-6) p.pop();
+  const n0 = p.length; if (n0 < (closed ? 3 : 2)) return null;
+  let errPx = Math.max(0.12, (o.tol ?? 1)*0.55), lineTol = Math.max(0.25, Math.min(0.9, errPx*0.9)); const scale = o.cornerScale ?? 3;
+  let per = 0; for (let i = 1; i < n0; i++) per += D(p[i], p[i - 1]); if (closed) per += D(p[0], p[n0 - 1]);
+  const deg = closed && per < 24 ? 180 : (o.cornerDeg ?? 60); // ごく小さな形（点・しみ）は角を作らずに丸く
+  // 1) 角の検出（軽くならした形で、弧長 scale 先の点との向きの変化）
+  const ps = smoothPinned(p, closed, 1);
+  const n = ps.length, turn = new Float32Array(n);
+  // 輪郭のざらつき（ノイズ）を測り、ざらついた画像では許容誤差となめらかさを自動で上げる（点が増えすぎないように）
+  let nz = 0; for (let i = 0; i < n; i++) nz += (p[i][0] - ps[i][0])**2 + (p[i][1] - ps[i][1])**2; nz = Math.sqrt(nz/n);
+  const noisy = Math.max(0, Math.min(1, (nz - 0.12)/0.2));
+  errPx = Math.max(errPx, errPx*(1 + noisy*0.8)); lineTol = Math.max(lineTol, Math.min(0.9, lineTol*(1 + noisy*0.6)));
+  if (deg < 180 && n > 4) for (let i = 0; i < n; i++) { if (!closed && (i === 0 || i === n - 1)) continue; let t1 = 0, t2 = 0; { const a = walkIdx(ps, closed, i, -scale), b = walkIdx(ps, closed, i, scale); if (a !== i && b !== i) t1 = turnDeg(ps[a], ps[i], ps[b]); } { const a = walkIdx(ps, closed, i, -scale*2), b = walkIdx(ps, closed, i, scale*2); if (a !== i && b !== i) t2 = turnDeg(ps[a], ps[i], ps[b]); } turn[i] = t2 >= deg*0.75 ? Math.max(t1, t2) : Math.min(t1, t2); } // 2つの尺度で測る：大きな尺度でも曲がっているものだけを角に（小さなでこぼこ＝ノイズは角にしない）
+  let cs = [];
+  for (let i = 0; i < n; i++) { if (turn[i] < deg) continue; const a = walkIdx(ps, closed, i, -scale), b = walkIdx(ps, closed, i, scale); let mx = true; let j = a; while (j !== b) { if (j !== i && (turn[j] > turn[i] || (turn[j] === turn[i] && ((j - i + n) % n) > n/2))) { mx = false; break; } j = closed ? (j + 1) % n : j + 1; if (j >= n) break; } if (mx) cs.push(i); }
+  // 2) 角どうしの間を「ならし」：角は動かさない
+  const pin = new Set(cs); let q = smoothPinned(p, closed, Math.max(1, o.smooth ?? 2) + Math.round(noisy*2), pin);
+  // 3) 角の位置を補正（前後の辺を直線で近似して交点へ）
+  const cpos = new Map();
+  for (const c of cs) {
+    const before = [], after = []; let acc = 0, j = c; for (let g = 0; g < n; g++) { let k = j - 1; if (closed) k = (k + n) % n; else if (k < 0) break; acc += D(q[j], q[k]); j = k; if (pin.has(j)) break; if (acc > 1.2 && acc < 9) before.push(q[j]); if (acc >= 9) break; }
+    acc = 0; j = c; for (let g = 0; g < n; g++) { let k = j + 1; if (closed) k %= n; else if (k >= n) break; acc += D(q[j], q[k]); j = k; if (pin.has(j)) break; if (acc > 1.2 && acc < 9) after.push(q[j]); if (acc >= 9) break; }
+    if (before.length >= 3 && after.length >= 3) { const L1 = lineFit(before), L2 = lineFit(after); const X = intersect(L1, L2); const ang = Math.acos(Math.min(1, Math.abs(L1.d[0]*L2.d[0] + L1.d[1]*L2.d[1])))*180/Math.PI; const lim = Math.min(8, Math.max(3, 1.5/Math.sin(ang*Math.PI/360))); if (X && ang > 20 && D(X, q[c]) < lim) cpos.set(c, X); } // 鋭い角ほど先端が丸まりやすいので、遠くまで補正
+  }
+  const at = i => cpos.get(i) || q[i];
+  // 4) 区間ごとにフィット
+  const segs = [];
+  if (!cs.length) {
+    if (closed) { // 角のない閉じた形：曲がりの最も大きい所から始める
+      let s0 = 0, best = -1; for (let i = 0; i < n; i++) if (turn[i] > best) { best = turn[i]; s0 = i; }
+      { const st = straightParts(q.concat(q.slice(0, Math.min(q.length, 64))), lineTol, 20).filter(([i]) => i < n); if (st.length) { const s1 = st[0][0]; const run = q.slice(s1).concat(q.slice(0, s1)); run.push(run[0]); const dir = unit([run[Math.min(run.length - 1, 3)][0] - run[0][0], run[Math.min(run.length - 1, 3)][1] - run[0][1]]); segs.push(...fitRun2(run, errPx, lineTol, dir, [-dir[0], -dir[1]])); s0 = -1; } }
+      if (s0 >= 0) {
+      const run = q.slice(s0).concat(q.slice(0, s0)); run.push(run[0]);
+      const span = 2.5, a = tanAt(run, 0, 1, span), b = tanAt(run.slice(0, -1).reverse(), 0, 1, span); const tc = unit([a[0] - b[0], a[1] - b[1]]);
+      const arc = run.reduce((s2, v, i) => i ? s2 + D(v, run[i - 1]) : 0, 0);
+      if (arc < 6) { const pts2 = run.slice(0, -1); return { closed: true, pts: pts2.map(v => P(v[0], v[1])) }; }
+      if (arc > 30) { // 大きな形は4等分して近似（円などがゆがまないように）
+        const cum = [0]; for (let i = 1; i < run.length; i++) cum.push(cum[i - 1] + D(run[i], run[i - 1]));
+        const cut = [0]; for (let k = 1; k < 4; k++) { const tg = arc*k/4; let i = cut[cut.length - 1]; while (i < run.length - 1 && cum[i] < tg) i++; cut.push(i); } cut.push(run.length - 1);
+        const tg = i => { const a2 = tanAt(run, i, -1, span), b2 = tanAt(run, i, 1, span); return unit([b2[0] - a2[0], b2[1] - a2[1]]); };
+        for (let k = 0; k < 4; k++) { const f = cut[k], l = cut[k + 1]; if (l <= f) continue; const t1 = k === 0 ? tc : tg(f), t2 = k === 3 ? [-tc[0], -tc[1]] : (() => { const t = tg(l); return [-t[0], -t[1]]; })(); fitSeg(run, f, l, t1, t2, errPx*errPx, segs, 0); }
+      } else fitSeg(run, 0, run.length - 1, tc, [-tc[0], -tc[1]], errPx*errPx, segs, 0);
+      }
+    } else segs.push(...fitRun2(q, errPx, lineTol));
+  } else {
+    const idx = closed ? cs : [0, ...cs.filter(c => c > 0 && c < n - 1), n - 1];
+    const m = closed ? idx.length : idx.length - 1;
+    for (let k = 0; k < m; k++) { const a = idx[k], b = idx[(k + 1) % idx.length]; const run = [at(a)]; let i = a; do { i = (i + 1) % n; if (i !== b) run.push(q[i]); } while (i !== b && run.length <= n); run.push(at(b)); segs.push(...fitRun2(run, errPx, lineTol)); }
+  }
+  // 5) ベジェ → アンカーポイント
+  const out = [];
+  for (const sg of segs) { if (!out.length) out.push(P(sg[0][0], sg[0][1])); const pr = out[out.length - 1]; pr.ox = sg[1][0]; pr.oy = sg[1][1]; const np = P(sg[3][0], sg[3][1]); np.ix = sg[2][0]; np.iy = sg[2][1]; out.push(np); }
+  if (closed && out.length > 1) { const l = out.pop(); out[0].ix = l.ix; out[0].iy = l.iy; }
+  return out.length >= (closed ? 2 : 2) ? { closed, pts: out } : null;
+};
 const xfSub = (sp, f) => { for (const q of sp.pts) { [q.x, q.y] = f(q.x, q.y); [q.ix, q.iy] = f(q.ix, q.iy); [q.ox, q.oy] = f(q.ox, q.oy); } return sp; };
 T.xfSub = xfSub;
 
@@ -5678,9 +5902,9 @@ T.run = (img, W, H, opt) => {
   const fitOpt = { tol, cornerDeg, smooth };
   const layers = []; // { color, subpaths(px) } / { stroke, width, subpath }
   let lum = null; const getLum = () => { if (!lum) { lum = T.luminance(px, W, H); if (opt.flatten) lum = T.flatten(lum, W, H); if (opt.blur) lum = T.boxBlur(lum, W, H, opt.blur); } return lum; };
-  const traceField = (field, t) => { const loops = T.contours(field, W, H, t).filter(l => Math.abs(T.area(l)) >= minArea); return loops.map(l => T.fit(l, true, fitOpt)).filter(Boolean); };
+  const traceField = (field, t) => { const loops = T.contours(field, W, H, t).filter(l => Math.abs(T.area(l)) >= minArea); return loops.map(l => T.fit2(l, true, fitOpt)).filter(Boolean); };
   if (mode === 'bw') {
-    const L = getLum(), t = opt.threshold ?? T.otsu(L); const inv = new Float32Array(L.length); for (let i = 0; i < L.length; i++) inv[i] = 1 - L[i];
+    const L = getLum(), t = opt.threshold ?? T.otsu(L); layers.threshold = t; const inv = new Float32Array(L.length); for (let i = 0; i < L.length; i++) inv[i] = 1 - L[i];
     const sps = traceField(inv, 1 - t); let col = opt.color || '#000000';
     if (opt.autoColor) { let r = 0, g = 0, b = 0, n = 0; for (let i = 0; i < L.length; i++) if (L[i] < t) { r += px[i*4]; g += px[i*4 + 1]; b += px[i*4 + 2]; n++; } if (n) col = hex([r/n, g/n, b/n]); }
     if (sps.length) layers.push({ fill: col, subpaths: sps });
@@ -5692,11 +5916,16 @@ T.run = (img, W, H, opt) => {
       const sps = traceField(inv, k/N); if (sps.length) layers.push({ fill: col, subpaths: sps });
     }
   } else if (mode === 'color') {
-    let src = px; if (opt.blur) { src = new Uint8ClampedArray(px); for (let c = 0; c < 3; c++) { const ch = new Float32Array(W*H); for (let i = 0; i < W*H; i++) ch[i] = px[i*4 + c]; const bl = T.boxBlur(ch, W, H, opt.blur); for (let i = 0; i < W*H; i++) src[i*4 + c] = bl[i]; } }
-    const { centers, labels } = T.kmeans(src, W, H, Math.max(2, Math.min(32, opt.colors || 6)));
+    const kk = opt.colors === 0 ? 0 : Math.max(2, Math.min(32, opt.colors || 6));
+    let r0 = T.colorLabels(px, W, H, kk), edgeAware = !!r0;
+    if (!r0) { let src = px; if (opt.blur) { src = new Uint8ClampedArray(px); for (let c = 0; c < 3; c++) { const ch = new Float32Array(W*H); for (let i = 0; i < W*H; i++) ch[i] = px[i*4 + c]; const bl = T.boxBlur(ch, W, H, opt.blur); for (let i = 0; i < W*H; i++) src[i*4 + c] = bl[i]; } }
+      r0 = T.kmeans(src, W, H, kk || 8); }
+    const { centers, labels } = r0;
     const lumC = c => (0.299*c[0] + 0.587*c[1] + 0.114*c[2])/255;
     let order = centers.map((c, i) => i).sort((a, b) => lumC(centers[b]) - lumC(centers[a])); // 明→暗
-    if (opt.ignoreWhite && order.length > 1 && lumC(centers[order[0]]) > 0.8) order = order.slice(1);
+    if (opt.ignoreWhite && order.length > 1 && lumC(centers[order[0]]) > 0.8) { // 背景（ふちに接する明るい色）だけを外す
+      let nb = 0, nw = 0; const w0 = order[0]; for (let x = 0; x < W; x++) for (const y of [0, H - 1]) { nb++; if (labels[y*W + x] === w0) nw++; } for (let y = 1; y < H - 1; y++) for (const x of [0, W - 1]) { nb++; if (labels[y*W + x] === w0) nw++; }
+      if (!edgeAware || nw >= nb*0.4) order = order.slice(1); }
     const stacked = opt.method !== 'abut'; const rank = new Int16Array(256).fill(-1); order.forEach((c, r) => rank[c] = r);
     const m = new Float32Array(W*H);
     order.forEach((c, r) => {
@@ -5704,17 +5933,39 @@ T.run = (img, W, H, opt) => {
       const f = T.boxBlur(m, W, H, 1); const sps = traceField(f, 0.5); if (sps.length) layers.push({ fill: hex(centers[c]), subpaths: sps });
     });
   } else if (mode === 'line') {
-    const L = getLum(), t = opt.threshold ?? T.otsu(L); let mask = new Uint8Array(W*H); for (let i = 0; i < W*H; i++) mask[i] = L[i] < t && px[i*4 + 3] >= 128 ? 1 : 0;
+    const L = getLum(), t = opt.threshold ?? T.inkThreshold(L); layers.threshold = t; let mask = new Uint8Array(W*H); for (let i = 0; i < W*H; i++) mask[i] = L[i] < t && px[i*4 + 3] >= 128 ? 1 : 0;
     T.cleanMask(mask, W, H, Math.max(1, minArea), Math.max(4, minArea*2));
-    const dist = T.distance(mask, W, H), sk = T.thin(mask, W, H); const paths = T.skeletonPaths(sk, W, H);
+    const dist = T.distance(mask, W, H), sk = T.thin(mask, W, H);
     let col = opt.color || '#000000'; if (opt.autoColor) { let r = 0, g = 0, b = 0, n = 0; for (let i = 0; i < W*H; i++) if (mask[i]) { r += px[i*4]; g += px[i*4 + 1]; b += px[i*4 + 2]; n++; } if (n) col = hex([r/n, g/n, b/n]); }
+    /* 太さが大きく変わる形（塗りつぶしたシルエットなど）は、中心線ではなく輪郭（塗り）でトレース */
+    if (opt.thickFill !== false) {
+      const comp = new Int32Array(W*H).fill(-1), stack = new Int32Array(W*H); let nc = 0; const widths = [];
+      for (let s0 = 0; s0 < W*H; s0++) { if (!mask[s0] || comp[s0] >= 0) continue; let sp = 0; stack[sp++] = s0; comp[s0] = nc; const ws = []; let area = 0;
+        while (sp) { const q = stack[--sp]; area++; if (sk[q]) ws.push(2*dist[q]); const x = q % W, y = (q - x)/W; for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue; const r2 = yy*W + xx; if (mask[r2] && comp[r2] < 0) { comp[r2] = nc; stack[sp++] = r2; } } }
+        ws.sort((a, b) => a - b); ws.area = area; widths.push(ws); nc++; }
+      const pc = (a, f) => a.length ? a[Math.min(a.length - 1, Math.floor(a.length*f))] : 0;
+      // 「線らしい」形だけを中心線に：細い・細長い・太さがそろっている・面積が「長さ×太さ」に近い。それ以外は輪郭（塗り）で
+      const maxLineW = Math.max(5, Math.min(W, H)*0.02);
+      const thick = widths.map(ws => { if (ws.length < 4) return ws.area > 30; const p25 = pc(ws, 0.25), p50 = pc(ws, 0.5), p90 = pc(ws, 0.9);
+        const lineLike = p50 <= maxLineW && ws.length >= p50*4 && p90 < Math.max(4, p25*2.2) && ws.area <= ws.length*Math.max(1, p50)*1.8;
+        return !lineLike; });
+      if (thick.some(Boolean)) {
+        const field = new Float32Array(W*H); const near = new Uint8Array(W*H);
+        for (let i = 0; i < W*H; i++) if (comp[i] >= 0 && thick[comp[i]]) { const x = i % W, y = (i - x)/W; for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) { const xx = x + dx, yy = y + dy; if (xx >= 0 && yy >= 0 && xx < W && yy < H) near[yy*W + xx] = 1; } sk[i] = 0; }
+        for (let i = 0; i < W*H; i++) if (near[i]) field[i] = 1 - L[i];
+        const loops = T.contours(field, W, H, 1 - t).filter(l => Math.abs(T.area(l)) >= minArea);
+        const sps = loops.map(l => T.fit2(l, true, { tol, cornerDeg, smooth })).filter(Boolean);
+        if (sps.length) layers.push({ fill: col, subpaths: sps, thick: true });
+      }
+    }
+    const paths = T.skeletonPaths(sk, W, H);
     let wsum = 0, wn = 0; const items = [];
     for (const pt of paths) {
       const pts = pt.px.map(p => [p % W, Math.floor(p/W)]); let w = 0; for (const p of pt.px) w += dist[p]; w = Math.max(1, 2*w/pt.px.length - 0.5);
       const len = pt.px.length; const spur = (pt.ends[0] === 1) !== (pt.ends[1] === 1) && len < Math.max(3, w*1.2);
       if (spur || (len < 3 && !(pt.ends[0] === 1 && pt.ends[1] === 1)) || (pt.ends[0] === 1 && pt.ends[1] === 1 && len < Math.max(2, minArea/4))) continue;
       const closed = !!pt.closed && len > 4; if (closed) pts.pop();
-      const sp = pts.length >= 2 ? T.fit(pts, closed, { tol, cornerDeg, smooth: smooth + 1, k: 3 }) : null; if (!sp) continue;
+      const sp = pts.length >= 2 ? T.fit2(pts, closed, { tol, cornerDeg, smooth: smooth + 1 }) : null; if (!sp) continue;
       items.push({ sp, w }); wsum += w*len; wn += len;
     }
     const avg = wn ? wsum/wn : 2;
@@ -9681,9 +9932,10 @@ const TRACE_PRESETS = {
   handFill: ['手書き・イラスト（塗りの輪郭）', { mode: 'bw', auto: true, flatten: true, ignoreWhite: true, precision: 70, corner: 45, noise: 12, blur: 1, colorMode: 'auto', res: 1200 }],
   logo: ['白黒のロゴ', { mode: 'bw', auto: true, flatten: false, ignoreWhite: true, precision: 80, corner: 70, noise: 8, blur: 0, colorMode: 'black', res: 1600 }],
   sketch: ['スケッチ（鉛筆・薄い線）', { mode: 'bw', auto: false, threshold: 200, flatten: true, ignoreWhite: true, precision: 55, corner: 30, noise: 20, blur: 1, colorMode: 'auto', res: 1000 }],
-  c3: ['3色', { mode: 'color', colors: 3, ignoreWhite: true, precision: 60, corner: 50, noise: 20, blur: 1, method: 'stack', res: 800 }],
-  c6: ['6色', { mode: 'color', colors: 6, ignoreWhite: true, precision: 60, corner: 50, noise: 20, blur: 1, method: 'stack', res: 800 }],
-  c16: ['16色', { mode: 'color', colors: 16, ignoreWhite: false, precision: 60, corner: 50, noise: 16, blur: 1, method: 'stack', res: 800 }],
+  illust: ['カラーイラスト（色数自動）', { mode: 'color', colorsAuto: true, flatten: false, colors: 6, ignoreWhite: true, precision: 70, corner: 50, noise: 8, blur: 1, method: 'stack', res: 1200 }],
+  c3: ['3色', { mode: 'color', colorsAuto: false, colors: 3, ignoreWhite: true, precision: 60, corner: 50, noise: 20, blur: 1, method: 'stack', res: 800 }],
+  c6: ['6色', { mode: 'color', colorsAuto: false, colors: 6, ignoreWhite: true, precision: 60, corner: 50, noise: 20, blur: 1, method: 'stack', res: 800 }],
+  c16: ['16色', { mode: 'color', colorsAuto: false, colors: 16, ignoreWhite: false, precision: 60, corner: 50, noise: 16, blur: 1, method: 'stack', res: 800 }],
   g4: ['グレー 4階調', { mode: 'gray', levels: 4, ignoreWhite: true, flatten: false, precision: 60, corner: 50, noise: 16, blur: 1, res: 800 }],
   g8: ['グレー 8階調', { mode: 'gray', levels: 8, ignoreWhite: true, flatten: false, precision: 60, corner: 50, noise: 12, blur: 1, res: 800 }],
 };
@@ -9699,8 +9951,8 @@ async function tracePixels(o, res) {
 function traceOpts(s) {
   return { mode: s.mode, threshold: s.auto ? undefined : s.threshold/255, flatten: !!s.flatten, blur: +s.blur || 0, ignoreWhite: !!s.ignoreWhite,
     tol: 0.25 + (100 - s.precision)/100*2.75, cornerDeg: 95 - s.corner*0.7, smooth: s.corner > 85 ? 1 : 2, minArea: Math.max(1, +s.noise || 0),
-    colors: +s.colors || 6, levels: +s.levels || 4, method: s.method === 'abut' ? 'abut' : 'stack',
-    autoColor: s.colorMode === 'auto', color: s.colorMode === 'pick' ? s.pick : '#000000', uniform: s.widthMode === 'uniform', fixedWidth: s.widthMode === 'fixed', width: +s.fixedW || 2 };
+    colors: s.colorsAuto ? 0 : (+s.colors || 6), levels: +s.levels || 4, method: s.method === 'abut' ? 'abut' : 'stack',
+    thickFill: s.thickFill !== false, autoColor: s.colorMode === 'auto', color: s.colorMode === 'pick' ? s.pick : '#000000', uniform: s.widthMode === 'uniform', fixedWidth: s.widthMode === 'fixed', width: +s.fixedW || 2 };
 }
 const traceStats = L => { let p = 0, a = 0; for (const l of L) { const sps = l.subpaths || [l.subpath]; p += sps.length; for (const sp of sps) a += sp.pts.length; } return { p, a }; };
 function tracePreviewSVG(L, W, H, src, showSrc) {
@@ -9712,7 +9964,7 @@ async function traceDialog(id, redo) {
   const tr = redo && redo.trace, o = tr ? ((tr.imgId && get(tr.imgId) && get(tr.imgId).type === 'image') ? get(tr.imgId) : (tr.src ? { id: null, type: 'image', src: tr.src, w: tr.w, h: tr.h, m: tr.m } : null)) : get(id || topSel().find(i => get(i).type === 'image'));
   if (tr && !o) return msg('元の画像が見つからないため、トレースをやり直せません');
   if (!o || o.type !== 'image') return msg('トレースする画像を選択してください（ファイル → 画像をトレース… で読み込むこともできます）');
-  const s = { ...traceLast, ...(tr ? tr.settings : {}) };
+  const s = { ...traceLast, ...(tr ? tr.settings : {}) }; if (s.thickFill === undefined) s.thickFill = true;
   const selH = (key, opts2) => `<select data-tk="${key}" style="flex:1">${opts2.map(([v, t]) => `<option value="${v}"${String(s[key]) === String(v) ? ' selected' : ''}>${t}</option>`).join('')}</select>`;
   const rng = (key, mn, mx, unit = '') => `<input type="range" data-tk="${key}" min="${mn}" max="${mx}" value="${s[key] ?? mn}" style="flex:1"><span data-tv="${key}" style="width:34px;text-align:right">${s[key] ?? mn}</span>${unit}`;
   const chk = (key, label) => `<label class="row" style="gap:6px"><input type="checkbox" data-tk="${key}"${s[key] ? ' checked' : ''}>${label}</label>`;
@@ -9722,16 +9974,18 @@ async function traceDialog(id, redo) {
       <div class="row" style="gap:10px;font-size:12px"><label><input type="checkbox" id="trSrc" checked>元画像を重ねる</label><label><input type="checkbox" id="trOut">パスの線を表示</label></div>
       <div id="trStat" class="muted" style="font-size:11px;min-height:16px"></div></div>
     <div style="flex:1;display:flex;flex-direction:column;gap:5px;min-width:290px">
+      <div id="trHint" style="display:none;gap:8px;align-items:center;padding:6px 8px;border-radius:4px;background:rgba(45,140,235,.15);border:1px solid rgba(45,140,235,.5);font-size:12px"><span style="flex:1">カラーのイラストのようです。色ごとに塗りの形でトレースすると、元の絵に近くなります。</span><button id="trUseIllust" style="white-space:nowrap;background:#2d8ceb;color:#fff;border:0;border-radius:4px;padding:5px 10px;cursor:pointer">カラーイラスト向けにする</button></div>
       ${R('プリセット', selH('preset', [...Object.entries(TRACE_PRESETS).map(([k, v]) => [k, v[0]]), ['custom', 'カスタム']]))}
       ${R('モード', selH('mode', [['line', '中心線（線画・手書き文字）'], ['bw', '白黒（塗りの輪郭）'], ['gray', 'グレースケール'], ['color', 'カラー']]))}
       ${R('しきい値', `<label style="display:flex;gap:3px;align-items:center"><input type="checkbox" data-tk="auto"${s.auto ? ' checked' : ''}>自動</label>` + rng('threshold', 1, 254), 'th')}
-      ${R('色数', rng('colors', 2, 30), 'col')}${R('方式', selH('method', [['stack', '重ね（すき間ができない）'], ['abut', '隣接（色ごとに切り分け）']]), 'col')}
+      ${R('色数', `<label style="display:flex;gap:3px;align-items:center"><input type="checkbox" data-tk="colorsAuto"${s.colorsAuto ? ' checked' : ''}>自動</label>` + rng('colors', 2, 30), 'col')}${R('方式', selH('method', [['stack', '重ね（すき間ができない）'], ['abut', '隣接（色ごとに切り分け）']]), 'col')}
       ${R('階調数', rng('levels', 2, 8), 'gray')}
       ${R('線の色', selH('colorMode', [['auto', '元画像のインクの色'], ['black', '黒'], ['pick', '指定']]) + `<input type="color" data-tk="pick" value="${s.pick || '#000000'}">`, 'mono')}
       ${R('線幅', selH('widthMode', [['each', '線ごとに元の太さ'], ['uniform', 'すべて平均の太さ'], ['fixed', '固定']]) + `<input type="number" data-tk="fixedW" value="${s.fixedW || 2}" min="0.1" step="0.5" style="width:52px">px`, 'line')}
+      <div class="tr-line">${chk('thickFill', '太い部分（塗りつぶした形）は輪郭でトレース')}</div>
       ${R('パスの精度', rng('precision', 0, 100, '%'))}${R('コーナー', rng('corner', 0, 100, '%'))}${R('ノイズ', rng('noise', 0, 200, 'px'))}${R('なめらかさ', rng('blur', 0, 4))}
       ${chk('flatten', '紙の影・明るさのむらを補正（写真で撮った手書きに）')}${chk('ignoreWhite', '白（背景）を無視')}
-      ${R('処理の解像度', selH('res', [['600', '低（600px・速い）'], ['1000', '標準（1000px）'], ['1600', '高（1600px）'], ['2400', '最高（2400px・遅い）']]))}
+      ${R('処理の解像度', selH('res', [['600', '低（600px・速い）'], ['1000', '標準（1000px）'], ['1200', 'やや高（1200px）'], ['1600', '高（1600px）'], ['2400', '最高（2400px・遅い）']]))}
       ${R('元の画像', selH('keep', [['hide', '非表示にして残す'], ['keep', 'そのまま残す'], ['del', '削除する']]))}
     </div></div>
     <div class="muted" style="font-size:11px">プレビューを確認して「トレース」を押すと、パス（ベクター）のグループが作られます。手書き文字は「中心線」にすると、1本1本の線として編集できます</div>`;
@@ -9741,13 +9995,17 @@ async function traceDialog(id, redo) {
   const read = () => { document.querySelectorAll('[data-tk]').forEach(e => { const k = e.dataset.tk; s[k] = e.type === 'checkbox' ? e.checked : e.type === 'range' || e.type === 'number' ? +e.value : e.value; const v = document.querySelector(`[data-tv="${k}"]`); if (v) v.textContent = e.value; }); };
   const vis = () => { const m = s.mode; const show = (c, on) => document.querySelectorAll('.tr-' + c).forEach(e => e.style.display = on ? '' : 'none');
     show('th', m === 'bw' || m === 'line'); show('col', m === 'color'); show('gray', m === 'gray'); show('mono', m === 'bw' || m === 'line'); show('line', m === 'line');
-    const th = document.querySelector('[data-tk="threshold"]'); if (th) th.disabled = !!s.auto; };
+    const th = document.querySelector('[data-tk="threshold"]'); if (th) th.disabled = !!s.auto; const cr = document.querySelector('[data-tk="colors"]'); if (cr) cr.disabled = !!s.colorsAuto;
+    const hn = $('trHint'); if (hn) hn.style.display = isIllust && m !== 'color' ? 'flex' : 'none'; };
+  let isIllust = false;
   const run = async () => {
     const my = ++busy; $('trStat').textContent = '処理中…'; await new Promise(r => setTimeout(r, 20)); if (my !== busy) return;
     try { const d = await tracePixels(o, +s.res || 1000); if (my !== busy) return; W = d.W; H = d.H; const t0 = performance.now(); L = Core.trace.run(d.px, W, H, traceOpts(s)); const ms = Math.round(performance.now() - t0);
       if (my !== busy) return; $('trPrev').innerHTML = tracePreviewSVG(L, W, H, o.src, $('trSrc').checked); outl(); const st = traceStats(L);
-      if (s.auto && (s.mode === 'bw' || s.mode === 'line')) { const t = Math.round(Core.trace.otsu(Core.trace.luminance(d.px, W, H))*255); const th = document.querySelector('[data-tk="threshold"]'); if (th) { th.value = t; document.querySelector('[data-tv="threshold"]').textContent = t; } }
-      $('trStat').textContent = `パス ${st.p} 本・アンカーポイント ${st.a} 個${s.mode === 'line' ? '' : `・${L.length} 色`}　（${W}×${H}px を ${ms} ms で処理）`; }
+      if (!d.illustChecked) { d.illustChecked = true; d.illust = Core.trace.isColorIllust(d.px, W, H); } if (isIllust !== d.illust) { isIllust = d.illust; vis(); }
+      if (s.mode === 'color' && s.colorsAuto) { const cr = document.querySelector('[data-tk="colors"]'); if (cr) { cr.value = L.length; document.querySelector('[data-tv="colors"]').textContent = L.length; } }
+      if (s.auto && (s.mode === 'bw' || s.mode === 'line')) { const t = Math.round((L.threshold ?? Core.trace.otsu(Core.trace.luminance(d.px, W, H)))*255); const th = document.querySelector('[data-tk="threshold"]'); if (th) { th.value = t; document.querySelector('[data-tv="threshold"]').textContent = t; } }
+      const nf = s.mode === 'line' ? L.filter(l => l.thick).reduce((a2, l) => a2 + l.subpaths.length, 0) : 0; $('trStat').textContent = `パス ${st.p} 本・アンカーポイント ${st.a} 個${s.mode === 'line' ? (nf ? `（うち塗りの形 ${nf}）` : '') : `・${L.length} 色`}　（${W}×${H}px を ${ms} ms で処理）`; }
     catch (e) { console.error(e); $('trStat').textContent = 'トレースできませんでした: ' + (e.message || e); }
   };
   const outl = () => { const g = $('trPrev').querySelector('.tOutl'); if (g) g.style.display = $('trOut').checked ? '' : 'none'; };
@@ -9759,6 +10017,7 @@ async function traceDialog(id, redo) {
   }));
   $('trSrc').addEventListener('change', () => { if (L) { $('trPrev').innerHTML = tracePreviewSVG(L, W, H, o.src, $('trSrc').checked); outl(); } });
   $('trOut').addEventListener('change', outl);
+  $('trUseIllust').addEventListener('click', () => { const ps = document.querySelector('[data-tk="preset"]'); ps.value = 'illust'; ps.dispatchEvent(new Event('change')); });
   read(); vis(); run();
   const ans = await pr; modal.style.maxWidth = mw; busy++;
   if (ans !== 'トレース' && ans !== '更新') return;
@@ -11573,7 +11832,7 @@ function propHTML() {
   if (b) h += `<div class="propGrid"><label><span>X</span><input type="number" id="ppX" value="${r2(toU(b.x1 - og.x))}"></label><label><span>Y</span><input type="number" id="ppY" value="${r2(toU(b.y1 - og.y))}"></label><label><span>W</span><input type="number" id="ppW" value="${r2(toU(b.x2 - b.x1))}"></label><label><span>H</span><input type="number" id="ppH" value="${r2(toU(b.y2 - b.y1))}"></label></div>`;
   h += `</div><div class="propSec"><div class="ttl">アピアランス</div>
     <div class="row"><span class="lab">塗り</span><input type="color" id="ppFill" value="${col('fill')}"${L.fill ? '' : ' style="opacity:.4"'}><label class="muted"><input type="checkbox" id="ppFillN"${L.fill ? '' : ' checked'}>なし</label></div>
-    <div class="row"><span class="lab">線</span><input type="color" id="ppStroke" value="${col('stroke')}"${L.stroke ? '' : ' style="opacity:.4"'}><label class="muted"><input type="checkbox" id="ppStrokeN"${L.stroke ? '' : ' checked'}>なし</label><input type="number" id="ppSW" value="${r2(L.strokeWidth ?? 1)}" min="0" step="0.25" style="width:56px">pt</div>
+    <div class="row"><span class="lab">線</span><input type="color" id="ppStroke" value="${col('stroke')}"${L.stroke ? '' : ' style="opacity:.4"'}><label class="muted"><input type="checkbox" id="ppStrokeN"${L.stroke ? '' : ' checked'}>なし</label><input type="number" id="ppSW" value="${r2(L.strokeWidth ?? 1)}" min="0" step="0.5" style="width:56px">pt</div>
     <div class="row"><span class="lab">不透明度</span><input type="number" id="ppOp" value="${Math.round((L.opacity ?? 1)*100)}" min="0" max="100" style="width:60px">%</div></div>`;
   let q = '';
   if (n > 1) q += B('group', 'グループ') + B('align:left', '左揃え') + B('align:hcenter', '中央') + B('align:top', '上揃え') + B('align:distH', '横に等間隔') + B('pf:unite', '合体') + B('clipMake', 'クリップ') + B('connectSel', 'コネクタ');
@@ -12641,7 +12900,7 @@ function qaRef() { const l = targetLeaves()[0]; return l || style; }
 const QA = {
   fill: () => { const o = qaRef(), on = !!o.fill; return `<span class="qa" title="塗りの色"><span class="lbl">塗り</span><input type="color" data-qa="fill" value="${qaHex(o.fill)}"${on ? '' : ' class="none"'}><label class="nb" title="塗りなし"><input type="checkbox" data-qa="fillNone"${on ? '' : ' checked'}>なし</label></span>`; },
   stroke: () => { const o = qaRef(), on = !!o.stroke; return `<span class="qa" title="線の色"><span class="lbl">線</span><input type="color" data-qa="stroke" value="${qaHex(o.stroke)}"${on ? '' : ' class="none"'}><label class="nb" title="線なし"><input type="checkbox" data-qa="strokeNone"${on ? '' : ' checked'}>なし</label></span>`; },
-  sw: () => `<span class="qa" title="線幅"><span class="lbl">線幅</span><input type="number" data-qa="sw" value="${r2(qaRef().strokeWidth ?? style.strokeWidth ?? 1)}" min="0" step="0.25">pt</span>`,
+  sw: () => `<span class="qa" title="線幅"><span class="lbl">線幅</span><input type="number" data-qa="sw" value="${r2(qaRef().strokeWidth ?? style.strokeWidth ?? 1)}" min="0" step="0.5">pt</span>`,
   op: () => `<span class="qa" title="不透明度"><span class="lbl">不透明度</span><input type="number" data-qa="op" value="${Math.round(((targetLeaves().length ? get(topSel()[0])?.opacity : style.opacity) ?? 1)*100)}" min="0" max="100" style="width:46px">%</span>`,
   dash: () => `<span class="qa" title="破線（例：6 3）"><span class="lbl">破線</span><input type="text" data-qa="dash" value="${esc(qaRef().dash || '')}" placeholder="なし" style="width:46px"></span>`,
   arrow: () => { const s = $('arE'); if (!s) return ''; const o = qaRef(); return `<span class="qa" title="線の終点の矢印"><span class="lbl">矢印</span><select data-qa="arrow">${s.innerHTML}</select></span>`.replace(`value="${o.arrowEnd || 'none'}"`, `value="${o.arrowEnd || 'none'}" selected`); },
