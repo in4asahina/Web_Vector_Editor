@@ -13411,6 +13411,9 @@ refreshPanels = function (k) { _refreshPanels14(k); try { if ((tool === 'direct'
    ・ペンツール：選択中のパスの線をクリックすると点を追加、途中の点をクリックすると削除（Illustrator の自動追加／削除。Shift で無効）
    =================================================================== */
 const ANCH_TOL = 7;
+/* ペンの自動追加／削除の対象：パスそのものを選んでいるとき（選択ツールでパス単体、またはダイレクト選択でそのパス）だけ。
+   グループ（画像トレースの結果など）を選んでいるときは対象にしない（点と点を結ぶ線を描こうとして、点が消えてしまうのを防ぐ） */
+const penAutoTarget = o => !!o && o.type === 'path' && (sel.has(o.id) || dsel.objs.has(o.id));
 const anchCands = h => {
   const out = [], seen = new Set(), push = o => { if (o && o.type === 'path' && !seen.has(o.id)) { seen.add(o.id); out.push(o); } };
   if (h && h.leafId) push(get(h.leafId));
@@ -13421,7 +13424,7 @@ const anchCands = h => {
 const segPt = (sp, i, t) => { const a = sp.pts[i], b = sp.pts[(i + 1) % sp.pts.length], c = (p0, p1, p2, p3) => { const u = 1 - t; return u*u*u*p0 + 3*u*u*t*p1 + 3*u*t*t*p2 + t*t*t*p3; }; return { x: c(a.x, a.ox, b.ix, b.x), y: c(a.y, a.oy, b.iy, b.y) }; };
 function findSeg(p, h, onlySel) {
   let best = null;
-  for (const o of onlySel ? anchCands(null).filter(o => sel.has(o.id) || dsel.objs.has(o.id) || [...sel].some(id => leaves(get(id) || { type: 'x' }).includes(o))) : anchCands(h)) {
+  for (const o of onlySel ? anchCands(null).filter(penAutoTarget) : anchCands(h)) {
     const n = Core.nearestSeg(o, p.x, p.y); if (!n) continue; const sp = o.subpaths[n.si];
     let lo = Math.max(0, n.t - 1/40), hi = Math.min(1, n.t + 1/40); // 粗い候補のまわりを細かく探す
     for (let k = 0; k < 24; k++) { const m1 = lo + (hi - lo)/3, m2 = hi - (hi - lo)/3, q1 = segPt(sp, n.i, m1), q2 = segPt(sp, n.i, m2); if (Math.hypot(q1.x - p.x, q1.y - p.y) < Math.hypot(q2.x - p.x, q2.y - p.y)) hi = m2; else lo = m1; }
@@ -13434,7 +13437,7 @@ function findSeg(p, h, onlySel) {
 }
 function findAnchor(p, h, onlySel) {
   let best = null;
-  for (const o of anchCands(h)) { if (onlySel && !(sel.has(o.id) || dsel.objs.has(o.id) || [...sel].some(id => leaves(get(id) || { type: 'x' }).includes(o)))) continue;
+  for (const o of anchCands(h)) { if (onlySel && !penAutoTarget(o)) continue;
     o.subpaths.forEach((sp, si) => sp.pts.forEach((pt, pi) => { const d = Math.hypot(pt.x - p.x, pt.y - p.y); if (d*view.z <= ANCH_TOL && (!best || d < best.d)) best = { o, si, pi, d, open: sp.closed === false, end: pi === 0 || pi === sp.pts.length - 1 }; })); }
   return best;
 }
