@@ -11959,7 +11959,7 @@ function initProps() {
 }
 
 /* =================== ツールバーのカスタマイズ =================== */
-const TB_BASIC = ['select', 'direct', 'groupSel', 'pen', 'text', 'line', 'rect', 'ellipse', 'polygon', 'star', 'brush', 'pencil', 'eraser', 'scissors', 'rotateT', 'reflectT', 'scaleT', 'eyedropper', 'measure', 'connector', 'artboard', 'hand', 'zoom'];
+const TB_BASIC = ['select', 'direct', 'groupSel', 'pen', 'addAnchor', 'delAnchor', 'convert', 'text', 'line', 'rect', 'ellipse', 'polygon', 'star', 'brush', 'pencil', 'eraser', 'scissors', 'rotateT', 'reflectT', 'scaleT', 'eyedropper', 'measure', 'connector', 'artboard', 'hand', 'zoom'];
 /* 初期状態は「基本セット（授業向け）」。保存した設定があればそれを使う（この版より前の設定は一度だけ基本セットに切り替える） */
 const tbBasicHidden = () => TOOLGROUPS.filter(g => g !== '-').flat().filter(t => !TB_BASIC.includes(t));
 let tbHidden = new Set(), tbInit = false;
@@ -11967,7 +11967,7 @@ const _buildToolbar5 = buildToolbar;
 buildToolbar = function () {
   if (!tbInit) { tbInit = true; // ツールがすべて登録されてから（初回の表示時に）読み込む
     try { if (localStorage.getItem('wve-tools-v2') !== '1') { localStorage.setItem('wve-tools-hidden', JSON.stringify(tbBasicHidden())); localStorage.setItem('wve-tools-v2', '1'); } tbHidden = new Set(JSON.parse(localStorage.getItem('wve-tools-hidden') || '[]'));
-      if (localStorage.getItem('wve-tools-v3') !== '1') { tbHidden.delete('reflectT'); localStorage.setItem('wve-tools-hidden', JSON.stringify([...tbHidden])); localStorage.setItem('wve-tools-v3', '1'); } } catch (er) { tbHidden = new Set(tbBasicHidden()); } }
+      if (localStorage.getItem('wve-tools-v4') !== '1') { ['reflectT', 'addAnchor', 'delAnchor', 'convert'].forEach(t => tbHidden.delete(t)); localStorage.setItem('wve-tools-hidden', JSON.stringify([...tbHidden])); localStorage.setItem('wve-tools-v4', '1'); } } catch (er) { tbHidden = new Set(tbBasicHidden()); } }
   TOOLGROUPS.forEach((g, i) => { if (g === '-') return; if (tbHidden.has(toolSlot[i])) { const v = g.find(t => !tbHidden.has(t)); if (v) toolSlot[i] = v; } });
   _buildToolbar5();
   const tb = $('toolbar');
@@ -13403,6 +13403,91 @@ document.addEventListener('keydown', e => {
 /* 選択中の点の数をステータスに */
 const _refreshPanels14 = refreshPanels;
 refreshPanels = function (k) { _refreshPanels14(k); try { if ((tool === 'direct' || isAnchorTool()) && dsel.pts.size) { const el = $('sSel'); if (el) el.textContent = `アンカーポイント ${dsel.pts.size} 個を選択中`; } } catch (er) { } };
+/* ===================================================================
+   アンカーポイントの追加・削除ツールを Illustrator に合わせる
+   ・パスの線の近く（画面上 7px 以内）をクリックすれば追加。長方形・楕円などの図形にも追加できる（パスに変換）
+   ・線の上にマウスを置くと、追加される位置を「＋」で予告。削除ツールは消える点を「－」で予告
+   ・Alt を押している間は 追加 ⇔ 削除 が入れ替わる
+   ・ペンツール：選択中のパスの線をクリックすると点を追加、途中の点をクリックすると削除（Illustrator の自動追加／削除。Shift で無効）
+   =================================================================== */
+const ANCH_TOL = 7;
+const anchCands = h => {
+  const out = [], seen = new Set(), push = o => { if (o && o.type === 'path' && !seen.has(o.id)) { seen.add(o.id); out.push(o); } };
+  if (h && h.leafId) push(get(h.leafId));
+  for (const id of dsel.objs) push(get(id)); for (const id of sel) { const o = get(id); if (o) leaves(o).forEach(push); }
+  const walk = o => { if (!o || o.hidden || o.locked) return; if (o.type === 'group') o.children.forEach(walk); else push(o); };
+  doc.objects.forEach(walk); return out;
+};
+const segPt = (sp, i, t) => { const a = sp.pts[i], b = sp.pts[(i + 1) % sp.pts.length], c = (p0, p1, p2, p3) => { const u = 1 - t; return u*u*u*p0 + 3*u*u*t*p1 + 3*u*t*t*p2 + t*t*t*p3; }; return { x: c(a.x, a.ox, b.ix, b.x), y: c(a.y, a.oy, b.iy, b.y) }; };
+function findSeg(p, h, onlySel) {
+  let best = null;
+  for (const o of onlySel ? anchCands(null).filter(o => sel.has(o.id) || dsel.objs.has(o.id) || [...sel].some(id => leaves(get(id) || { type: 'x' }).includes(o))) : anchCands(h)) {
+    const n = Core.nearestSeg(o, p.x, p.y); if (!n) continue; const sp = o.subpaths[n.si];
+    let lo = Math.max(0, n.t - 1/40), hi = Math.min(1, n.t + 1/40); // 粗い候補のまわりを細かく探す
+    for (let k = 0; k < 24; k++) { const m1 = lo + (hi - lo)/3, m2 = hi - (hi - lo)/3, q1 = segPt(sp, n.i, m1), q2 = segPt(sp, n.i, m2); if (Math.hypot(q1.x - p.x, q1.y - p.y) < Math.hypot(q2.x - p.x, q2.y - p.y)) hi = m2; else lo = m1; }
+    const t = (lo + hi)/2, q = segPt(sp, n.i, t), d = Math.hypot(q.x - p.x, q.y - p.y); if (d*view.z > ANCH_TOL) continue;
+    const a = sp.pts[n.i], b = sp.pts[(n.i + 1) % sp.pts.length]; // 既存の点のすぐ近くには追加しない
+    if (Math.hypot(q.x - a.x, q.y - a.y)*view.z < 5 || Math.hypot(q.x - b.x, q.y - b.y)*view.z < 5) continue;
+    if (!best || d < best.d) best = { o, si: n.si, i: n.i, t, d, q };
+  }
+  return best;
+}
+function findAnchor(p, h, onlySel) {
+  let best = null;
+  for (const o of anchCands(h)) { if (onlySel && !(sel.has(o.id) || dsel.objs.has(o.id) || [...sel].some(id => leaves(get(id) || { type: 'x' }).includes(o)))) continue;
+    o.subpaths.forEach((sp, si) => sp.pts.forEach((pt, pi) => { const d = Math.hypot(pt.x - p.x, pt.y - p.y); if (d*view.z <= ANCH_TOL && (!best || d < best.d)) best = { o, si, pi, d, open: sp.closed === false, end: pi === 0 || pi === sp.pts.length - 1 }; })); }
+  return best;
+}
+function addAnchorAt(f) {
+  const o = f.o; pushUndo(snap()); if (o.live) delete o.live;
+  const sp = o.subpaths[f.si], a = sp.pts[f.i], b = sp.pts[(f.i + 1) % sp.pts.length]; sp.pts.splice(f.i + 1, 0, Core.splitSeg(a, b, f.t));
+  dsel.objs = new Set([o.id]); dsel.pts = new Set([`${o.id}|${f.si}|${f.i + 1}`]); updateEl(o.id); renderOverlay(); msg('アンカーポイントを追加しました', 1200);
+}
+function delAnchorAt(f) {
+  const o = f.o; pushUndo(snap()); if (o.live) delete o.live; const sp = o.subpaths[f.si]; sp.pts.splice(f.pi, 1);
+  if (sp.pts.length < 2) o.subpaths.splice(f.si, 1); dsel.pts.clear();
+  if (!o.subpaths.length) { removeIds([o.id]); dsel.objs.delete(o.id); renderAll(); } else { dsel.objs = new Set([o.id]); updateEl(o.id); renderOverlay(); }
+  msg('アンカーポイントを削除しました', 1200);
+}
+const anchAdd = (e, p, h) => { const f = findSeg(p, h); if (f) return addAnchorAt(f); if (h.leafId && get(h.leafId) && get(h.leafId).type === 'path') { dsel.objs = new Set([h.leafId]); renderOverlay(); } msg('パスの線の上（＋が出る位置）をクリックすると追加されます', 1500); };
+const anchDel = (e, p, h) => { const f = findAnchor(p, h); if (f) return delAnchorAt(f); if (h.leafId && get(h.leafId) && get(h.leafId).type === 'path') { dsel.objs = new Set([h.leafId]); dsel.pts.clear(); renderOverlay(); } };
+TOOLHANDLERS.addAnchor = { down(e, p, h) { return e.altKey ? anchDel(e, p, h) : anchAdd(e, p, h); } };
+TOOLHANDLERS.delAnchor = { down(e, p, h) { return e.altKey ? anchAdd(e, p, h) : anchDel(e, p, h); } };
+/* ペンツールの自動追加／削除（描いている途中でないとき・選択中のパスだけ・Shift で無効） */
+const _penDownA = TOOLHANDLERS.pen.down;
+TOOLHANDLERS.pen.down = function (e, p, h) {
+  if (!pen && !e.shiftKey && !e.altKey && (sel.size || dsel.objs.size)) {
+    const an = findAnchor(p, h, true); if (an && !(an.open && an.end)) { drag = null; return delAnchorAt(an); } // 開いたパスの端点は「続きを描く」ので除く
+    if (!an) { const f = findSeg(p, h, true); if (f) { drag = null; return addAnchorAt(f); } }
+  }
+  return _penDownA.call(this, e, p, h);
+};
+/* 予告表示（＋：追加される位置、－：消える点） */
+let anchHint = null, anchLastPE = null;
+ALT_OK.delete('addAnchor'); ALT_OK.delete('delAnchor'); // Alt は「追加⇔削除の切り替え」に使う（Illustrator と同じ。Ctrl での一時選択ツールはそのまま）
+const anchHover = e => {
+  if (drag || !['addAnchor', 'delAnchor', 'pen'].includes(tool) || (tool === 'pen' && pen)) { if (anchHint) { anchHint = null; renderOverlay(); } return; }
+  const p = toDoc(e), alt = e.altKey, onlySel = tool === 'pen'; let hnt = null;
+  if (tool === 'pen' && (e.shiftKey || !(sel.size || dsel.objs.size))) hnt = null;
+  else { const wantDel = tool === 'delAnchor' ? !alt : tool === 'addAnchor' ? alt : true;
+    const an = wantDel ? findAnchor(p, null, onlySel) : null;
+    if (an && !(tool === 'pen' && an.open && an.end)) hnt = { k: '-', x: an.o.subpaths[an.si].pts[an.pi].x, y: an.o.subpaths[an.si].pts[an.pi].y };
+    else if (tool !== 'delAnchor' || alt) { if (!(tool === 'pen' && an)) { const f = findSeg(p, null, onlySel); if (f) hnt = { k: '+', x: f.q.x, y: f.q.y }; } } }
+  if (JSON.stringify(hnt) !== JSON.stringify(anchHint)) { anchHint = hnt; renderOverlay(); }
+};
+stage.addEventListener('pointermove', e => { anchLastPE = e; anchHover(e); });
+for (const ty of ['keydown', 'keyup']) document.addEventListener(ty, e => { if (e.key !== 'Alt' && e.key !== 'Shift') return; if (['addAnchor', 'delAnchor'].includes(tool) && e.key === 'Alt') e.preventDefault();
+  if (anchLastPE && ['addAnchor', 'delAnchor', 'pen'].includes(tool)) anchHover({ clientX: anchLastPE.clientX, clientY: anchLastPE.clientY, altKey: e.altKey, shiftKey: e.shiftKey }); });
+const _toolOverlayA = toolOverlay;
+toolOverlay = function () {
+  let h = _toolOverlayA();
+  if (anchHint && ['addAnchor', 'delAnchor', 'pen'].includes(tool) && !drag) { const [x, y] = S(anchHint.x, anchHint.y);
+    h += `<rect x="${x - 4}" y="${y - 4}" width="8" height="8" fill="#fff" stroke="#2d8ceb" stroke-width="1.5"/><text x="${x + 7}" y="${y - 6}" font-size="15" font-weight="bold" fill="#2d8ceb" style="paint-order:stroke;stroke:#fff;stroke-width:3px">${anchHint.k === '+' ? '+' : '−'}</text>`; }
+  return h;
+};
+TOOLS.addAnchor = ['アンカーポイントの追加ツール', 'パスの線の上をクリックすると、形を変えずにアンカーポイントが増えます（＋が出る位置）。長方形・楕円などの図形にも追加できます。Alt を押している間は削除ツール'];
+TOOLS.delAnchor = ['アンカーポイントの削除ツール', '消したいアンカーポイントをクリックします（－が出る点）。Alt を押している間は追加ツール'];
+TOOLS.pen = [TOOLS.pen[0], TOOLS.pen[1] + '。選択中のパスの線をクリックすると点を追加、途中の点をクリックすると削除（Shift を押すと無効）'];
 
 /* ===================================================================
    拡張4-9：パネルのアイコン表示（Illustrator の「アイコンパネルに折りたたむ」と同じ動き）
