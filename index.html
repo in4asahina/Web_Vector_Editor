@@ -13423,16 +13423,25 @@ const anchCands = h => {
 };
 const segPt = (sp, i, t) => { const a = sp.pts[i], b = sp.pts[(i + 1) % sp.pts.length], c = (p0, p1, p2, p3) => { const u = 1 - t; return u*u*u*p0 + 3*u*u*t*p1 + 3*u*t*t*p2 + t*t*t*p3; }; return { x: c(a.x, a.ox, b.ix, b.x), y: c(a.y, a.oy, b.iy, b.y) }; };
 function findSeg(p, h, onlySel) {
-  let best = null;
+  /* クリックした位置に一番近い「線の上の点」を探す。ほかの区間・ほかの図形に逃がさない（＝クリックした場所に打つ）。
+     カーソルの下の図形（または選択中のパス）を優先し、そこが既存の点の真上（1.5px 以内）なら追加しない */
+  let best = null; const prefer = h && h.leafId;
   for (const o of onlySel ? anchCands(null).filter(penAutoTarget) : anchCands(h)) {
-    const n = Core.nearestSeg(o, p.x, p.y); if (!n) continue; const sp = o.subpaths[n.si];
-    let lo = Math.max(0, n.t - 1/40), hi = Math.min(1, n.t + 1/40); // 粗い候補のまわりを細かく探す
-    for (let k = 0; k < 24; k++) { const m1 = lo + (hi - lo)/3, m2 = hi - (hi - lo)/3, q1 = segPt(sp, n.i, m1), q2 = segPt(sp, n.i, m2); if (Math.hypot(q1.x - p.x, q1.y - p.y) < Math.hypot(q2.x - p.x, q2.y - p.y)) hi = m2; else lo = m1; }
-    const t = (lo + hi)/2, q = segPt(sp, n.i, t), d = Math.hypot(q.x - p.x, q.y - p.y); if (d*view.z > ANCH_TOL) continue;
-    const a = sp.pts[n.i], b = sp.pts[(n.i + 1) % sp.pts.length]; // 既存の点のすぐ近くには追加しない
-    if (Math.hypot(q.x - a.x, q.y - a.y)*view.z < 5 || Math.hypot(q.x - b.x, q.y - b.y)*view.z < 5) continue;
-    if (!best || d < best.d) best = { o, si: n.si, i: n.i, t, d, q };
+    const n = Core.nearestSeg(o, p.x, p.y); if (!n || n.d*view.z > ANCH_TOL + 3) continue; const sp = o.subpaths[n.si];
+    const cands = [n.i]; const N = sp.pts.length, segs = sp.closed === false ? N - 1 : N; // 隣の区間も調べる（短い区間が続くとき用）
+    if (n.t < 0.15) cands.push((n.i - 1 + segs) % segs); if (n.t > 0.85) cands.push((n.i + 1) % segs);
+    for (const i of cands) { if (i < 0 || i >= segs) continue;
+      let lo = 0, hi = 1, bt = 0, bd = Infinity; for (let k = 0; k <= 48; k++) { const t = k/48, q = segPt(sp, i, t), d = Math.hypot(q.x - p.x, q.y - p.y); if (d < bd) { bd = d; bt = t; } }
+      lo = Math.max(0, bt - 1/48); hi = Math.min(1, bt + 1/48);
+      for (let k = 0; k < 30; k++) { const m1 = lo + (hi - lo)/3, m2 = hi - (hi - lo)/3, q1 = segPt(sp, i, m1), q2 = segPt(sp, i, m2); if (Math.hypot(q1.x - p.x, q1.y - p.y) < Math.hypot(q2.x - p.x, q2.y - p.y)) hi = m2; else lo = m1; }
+      const t = (lo + hi)/2, q = segPt(sp, i, t), d = Math.hypot(q.x - p.x, q.y - p.y); if (d*view.z > ANCH_TOL) continue;
+      const score = d - (o.id === prefer || penAutoTarget(o) ? 1.5/view.z : 0); // カーソルの下・選択中の図形を少し優先
+      if (!best || score < best.score) best = { o, si: n.si, i, t, d, q, score };
+    }
   }
+  if (!best) return null;
+  const sp = best.o.subpaths[best.si], a = sp.pts[best.i], b = sp.pts[(best.i + 1) % sp.pts.length];
+  if (Math.hypot(best.q.x - a.x, best.q.y - a.y)*view.z < 1.5 || Math.hypot(best.q.x - b.x, best.q.y - b.y)*view.z < 1.5 || best.t < 1e-3 || best.t > 1 - 1e-3) return null; // 既存の点の真上
   return best;
 }
 function findAnchor(p, h, onlySel) {
