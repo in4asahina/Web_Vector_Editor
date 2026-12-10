@@ -13419,29 +13419,79 @@ const anchCands = h => {
   if (h && h.leafId) push(get(h.leafId));
   for (const id of dsel.objs) push(get(id)); for (const id of sel) { const o = get(id); if (o) leaves(o).forEach(push); }
   const walk = o => { if (!o || o.hidden || o.locked) return; if (o.type === 'group') o.children.forEach(walk); else push(o); };
-  doc.objects.forEach(walk); return out;
+  doc.objects.forEach(walk);
+  // エンベロープで変形した中身は、見た目とデータの位置が違うので対象外（Illustrator も「内容を編集」しないと点を追加できない）
+  const env = new Set(); const mark = (o, inEnv) => { if (!o) return; if (inEnv) env.add(o.id); if (o.type === 'group') o.children.forEach(c => mark(c, inEnv || !!o.envelope)); }; doc.objects.forEach(o => mark(o, false));
+  return env.size ? out.filter(o => !env.has(o.id)) : out;
 };
-const segPt = (sp, i, t) => { const a = sp.pts[i], b = sp.pts[(i + 1) % sp.pts.length], c = (p0, p1, p2, p3) => { const u = 1 - t; return u*u*u*p0 + 3*u*u*t*p1 + 3*u*t*t*p2 + t*t*t*p3; }; return { x: c(a.x, a.ox, b.ix, b.x), y: c(a.y, a.oy, b.iy, b.y) }; };
+/* ライブコーナー（角ごとの丸み「si:pi」）の番号を、点の追加・削除に合わせてずらす */
+const rekeyCorners = (o, si, idx, delta) => { if (!o.corners) return; const nc = {};
+  for (const [k, r] of Object.entries(o.corners)) { let [a, b] = k.split(':').map(Number);
+    if (a === si) { if (delta < 0 && b === idx) continue; if (b >= idx + (delta < 0 ? 1 : 0)) b += delta; }
+    nc[a + ':' + b] = r; }
+  o.corners = nc; };
+const dropSubCorners = (o, si) => { if (!o.corners) return; const nc = {}; for (const [k, r] of Object.entries(o.corners)) { const [a, b] = k.split(':').map(Number); if (a === si) continue; nc[(a > si ? a - 1 : a) + ':' + b] = r; } o.corners = nc; };
+/* 点を削除したあと、両隣の区間を1本の曲線で近似（形をできるだけ保つ。Illustrator の削除ツールと同じ考え方） */
+function mergeFit(a, m, b, segA, segB) {
+  const lineA = Core.isLine(a, m), lineB = Core.isLine(m, b);
+  if (lineA && lineB) { a.ox = a.x; a.oy = a.y; b.ix = b.x; b.iy = b.y; return; } // 直線どうし → 直線
+  { // 1本の曲線を分けた点（点の追加で増えた点など）なら、元の1本の曲線に正確に戻す
+    const l0 = Math.hypot(m.x - m.ix, m.y - m.iy), l1 = Math.hypot(m.ox - m.x, m.oy - m.y);
+    if (l0 > 1e-9 && l1 > 1e-9) { const t = l0/(l0 + l1);
+      const P1 = [a.x + (a.ox - a.x)/t, a.y + (a.oy - a.y)/t], P2 = [b.x + (b.ix - b.x)/(1 - t), b.y + (b.iy - b.y)/(1 - t)];
+      const L = (p, q) => [p[0] + (q[0] - p[0])*t, p[1] + (q[1] - p[1])*t], P0 = [a.x, a.y], P3 = [b.x, b.y];
+      const Q0 = L(P0, P1), Q1 = L(P1, P2), Q2 = L(P2, P3), R0 = L(Q0, Q1), R1 = L(Q1, Q2), S = L(R0, R1), sc = Math.max(1, Math.hypot(b.x - a.x, b.y - a.y));
+      const ok = Math.hypot(S[0] - m.x, S[1] - m.y) < 1e-6*sc && Math.hypot(R0[0] - m.ix, R0[1] - m.iy) < 1e-6*sc && Math.hypot(R1[0] - m.ox, R1[1] - m.oy) < 1e-6*sc;
+      if (ok) { a.ox = P1[0]; a.oy = P1[1]; b.ix = P2[0]; b.iy = P2[1]; return; } }
+  }
+  const D = []; const add = (p0, p1, p2, p3, from) => { for (let k = from; k <= 40; k++) { const t = k/40, u = 1 - t; D.push([u*u*u*p0.x + 3*u*u*t*p1.x + 3*u*t*t*p2.x + t*t*t*p3.x, u*u*u*p0.y + 3*u*u*t*p1.y + 3*u*t*t*p2.y + t*t*t*p3.y]); } };
+  add(a, { x: a.ox, y: a.oy }, { x: m.ix, y: m.iy }, m, 0); add(m, { x: m.ox, y: m.oy }, { x: b.ix, y: b.iy }, b, 1);
+  const unit = (x, y) => { const l = Math.hypot(x, y); return l > 1e-9 ? [x/l, y/l] : null; };
+  const t1 = unit(a.ox - a.x, a.oy - a.y) || unit(m.ix - a.x, m.iy - a.y) || unit(m.x - a.x, m.y - a.y), t2 = unit(b.ix - b.x, b.iy - b.y) || unit(m.ox - b.x, m.oy - b.y) || unit(m.x - b.x, m.y - b.y);
+  if (!t1 || !t2) return;
+  let U = [0]; for (let i = 1; i < D.length; i++) U.push(U[i - 1] + Math.hypot(D[i][0] - D[i - 1][0], D[i][1] - D[i - 1][1])); const Ltot = U[U.length - 1] || 1; U = U.map(u => u/Ltot);
+  const P0 = [a.x, a.y], P3 = [b.x, b.y]; let al1 = Ltot/3, al2 = Ltot/3;
+  const bez = (u, A1, A2) => { const v = 1 - u, c1 = [P0[0] + t1[0]*A1, P0[1] + t1[1]*A1], c2 = [P3[0] + t2[0]*A2, P3[1] + t2[1]*A2]; return [v*v*v*P0[0] + 3*v*v*u*c1[0] + 3*v*u*u*c2[0] + u*u*u*P3[0], v*v*v*P0[1] + 3*v*v*u*c1[1] + 3*v*u*u*c2[1] + u*u*u*P3[1], c1, c2]; };
+  for (let it = 0; it < 40; it++) {
+    let C00 = 0, C01 = 0, C11 = 0, X0 = 0, X1 = 0;
+    D.forEach((d, i) => { const u = U[i], v = 1 - u, b0 = v*v*v, b1 = 3*v*v*u, b2 = 3*v*u*u, b3 = u*u*u, A1 = [t1[0]*b1, t1[1]*b1], A2 = [t2[0]*b2, t2[1]*b2];
+      C00 += A1[0]*A1[0] + A1[1]*A1[1]; C01 += A1[0]*A2[0] + A1[1]*A2[1]; C11 += A2[0]*A2[0] + A2[1]*A2[1];
+      const tx = d[0] - (P0[0]*(b0 + b1) + P3[0]*(b2 + b3)), ty = d[1] - (P0[1]*(b0 + b1) + P3[1]*(b2 + b3)); X0 += A1[0]*tx + A1[1]*ty; X1 += A2[0]*tx + A2[1]*ty; });
+    const det = C00*C11 - C01*C01; if (Math.abs(det) > 1e-12) { const n1 = (X0*C11 - C01*X1)/det, n2 = (C00*X1 - C01*X0)/det; if (n1 > 1e-6 && n2 > 1e-6) { al1 = n1; al2 = n2; } }
+    // 媒介変数の取り直し（ニュートン法 1 ステップ）
+    U = U.map((u, i) => { const h = 1e-4, q = bez(u, al1, al2), q1 = bez(Math.min(1, u + h), al1, al2), q0 = bez(Math.max(0, u - h), al1, al2); const dx = (q1[0] - q0[0])/(2*h), dy = (q1[1] - q0[1])/(2*h); const ex = q[0] - D[i][0], ey = q[1] - D[i][1]; const den = dx*dx + dy*dy; return den > 1e-12 ? Math.max(0, Math.min(1, u - (ex*dx + ey*dy)/den)) : u; });
+    U[0] = 0; U[U.length - 1] = 1;
+  }
+  a.ox = a.x + t1[0]*al1; a.oy = a.y + t1[1]*al1; b.ix = b.x + t2[0]*al2; b.iy = b.y + t2[1]*al2;
+}
+/* 区間上の点。直線の区間は直線として t で按分する（Core.splitSeg と同じ決め方にして、予告位置と追加位置を一致させる） */
+const segPt = (sp, i, t) => { const a = sp.pts[i], b = sp.pts[(i + 1) % sp.pts.length]; if (Core.isLine(a, b)) return { x: a.x + (b.x - a.x)*t, y: a.y + (b.y - a.y)*t }; const c = (p0, p1, p2, p3) => { const u = 1 - t; return u*u*u*p0 + 3*u*u*t*p1 + 3*u*t*t*p2 + t*t*t*p3; }; return { x: c(a.x, a.ox, b.ix, b.x), y: c(a.y, a.oy, b.iy, b.y) }; };
+/* subpaths の中で、点 p に一番近い「線の上の点」 */
+function nearestOn(subs, p) {
+  const n = Core.nearestSeg({ subpaths: subs }, p.x, p.y); if (!n) return null; const sp = subs[n.si];
+  const N = sp.pts.length, segs = sp.closed === false ? N - 1 : N, cands = [n.i]; if (segs < 1) return null;
+  if (n.t < 0.15) cands.push((n.i - 1 + segs) % segs); if (n.t > 0.85) cands.push((n.i + 1) % segs);
+  let best = null;
+  for (const i of cands) { if (i < 0 || i >= segs) continue;
+    let bt = 0, bd = Infinity; for (let k = 0; k <= 48; k++) { const t = k/48, q = segPt(sp, i, t), d = Math.hypot(q.x - p.x, q.y - p.y); if (d < bd) { bd = d; bt = t; } }
+    let lo = Math.max(0, bt - 1/48), hi = Math.min(1, bt + 1/48);
+    for (let k = 0; k < 30; k++) { const m1 = lo + (hi - lo)/3, m2 = hi - (hi - lo)/3, q1 = segPt(sp, i, m1), q2 = segPt(sp, i, m2); if (Math.hypot(q1.x - p.x, q1.y - p.y) < Math.hypot(q2.x - p.x, q2.y - p.y)) hi = m2; else lo = m1; }
+    const t = (lo + hi)/2, q = segPt(sp, i, t), d = Math.hypot(q.x - p.x, q.y - p.y); if (!best || d < best.d) best = { si: n.si, i, t, d, q }; }
+  return best;
+}
+const onAnchor = (subs, r) => { const sp = subs[r.si], a = sp.pts[r.i], b = sp.pts[(r.i + 1) % sp.pts.length]; return Math.hypot(r.q.x - a.x, r.q.y - a.y)*view.z < 1.5 || Math.hypot(r.q.x - b.x, r.q.y - b.y)*view.z < 1.5 || r.t < 1e-3 || r.t > 1 - 1e-3; };
 function findSeg(p, h, onlySel) {
   /* クリックした位置に一番近い「線の上の点」を探す。ほかの区間・ほかの図形に逃がさない（＝クリックした場所に打つ）。
-     カーソルの下の図形（または選択中のパス）を優先し、そこが既存の点の真上（1.5px 以内）なら追加しない */
+     カーソルの下の図形（または選択中のパス）を優先し、そこが既存の点の真上（1.5px 以内）なら追加しない。
+     ライブコーナー（角の丸み）の図形は、見えている形（丸めた角）で判定する */
   let best = null; const prefer = h && h.leafId;
   for (const o of onlySel ? anchCands(null).filter(penAutoTarget) : anchCands(h)) {
-    const n = Core.nearestSeg(o, p.x, p.y); if (!n || n.d*view.z > ANCH_TOL + 3) continue; const sp = o.subpaths[n.si];
-    const cands = [n.i]; const N = sp.pts.length, segs = sp.closed === false ? N - 1 : N; // 隣の区間も調べる（短い区間が続くとき用）
-    if (n.t < 0.15) cands.push((n.i - 1 + segs) % segs); if (n.t > 0.85) cands.push((n.i + 1) % segs);
-    for (const i of cands) { if (i < 0 || i >= segs) continue;
-      let lo = 0, hi = 1, bt = 0, bd = Infinity; for (let k = 0; k <= 48; k++) { const t = k/48, q = segPt(sp, i, t), d = Math.hypot(q.x - p.x, q.y - p.y); if (d < bd) { bd = d; bt = t; } }
-      lo = Math.max(0, bt - 1/48); hi = Math.min(1, bt + 1/48);
-      for (let k = 0; k < 30; k++) { const m1 = lo + (hi - lo)/3, m2 = hi - (hi - lo)/3, q1 = segPt(sp, i, m1), q2 = segPt(sp, i, m2); if (Math.hypot(q1.x - p.x, q1.y - p.y) < Math.hypot(q2.x - p.x, q2.y - p.y)) hi = m2; else lo = m1; }
-      const t = (lo + hi)/2, q = segPt(sp, i, t), d = Math.hypot(q.x - p.x, q.y - p.y); if (d*view.z > ANCH_TOL) continue;
-      const score = d - (o.id === prefer || penAutoTarget(o) ? 1.5/view.z : 0); // カーソルの下・選択中の図形を少し優先
-      if (!best || score < best.score) best = { o, si: n.si, i, t, d, q, score };
-    }
+    const hasC = o.corners && Object.keys(o.corners).length, geom = hasC ? dispGeom(o) : o.subpaths;
+    const r = nearestOn(geom, p); if (!r || r.d*view.z > ANCH_TOL) continue;
+    const score = r.d - (o.id === prefer || penAutoTarget(o) ? 1.5/view.z : 0); // カーソルの下・選択中の図形を少し優先
+    if (!best || score < best.score) best = { o, ...r, score, geom: hasC ? geom : null, under: hasC ? nearestOn(o.subpaths, r.q) : null };
   }
-  if (!best) return null;
-  const sp = best.o.subpaths[best.si], a = sp.pts[best.i], b = sp.pts[(best.i + 1) % sp.pts.length];
-  if (Math.hypot(best.q.x - a.x, best.q.y - a.y)*view.z < 1.5 || Math.hypot(best.q.x - b.x, best.q.y - b.y)*view.z < 1.5 || best.t < 1e-3 || best.t > 1 - 1e-3) return null; // 既存の点の真上
+  if (!best || onAnchor(best.geom || best.o.subpaths, best)) return null; // 既存の点の真上
   return best;
 }
 function findAnchor(p, h, onlySel) {
@@ -13450,18 +13500,38 @@ function findAnchor(p, h, onlySel) {
     o.subpaths.forEach((sp, si) => sp.pts.forEach((pt, pi) => { const d = Math.hypot(pt.x - p.x, pt.y - p.y); if (d*view.z <= ANCH_TOL && (!best || d < best.d)) best = { o, si, pi, d, open: sp.closed === false, end: pi === 0 || pi === sp.pts.length - 1 }; })); }
   return best;
 }
-function addAnchorAt(f) {
-  const o = f.o; pushUndo(snap()); if (o.live) delete o.live;
-  const sp = o.subpaths[f.si], a = sp.pts[f.i], b = sp.pts[(f.i + 1) % sp.pts.length]; sp.pts.splice(f.i + 1, 0, Core.splitSeg(a, b, f.t));
+const dispGeom = o => { const d = Core.displayHook({ ...clone(o), brush: null, widths: null }, clone(o)); return d && d.subpaths ? d.subpaths : o.subpaths; };
+const geomDiff = (A, B) => { // 形のちがい（A の各点から B の線までの最大距離）
+  const poly = sps => sps.map(sp => { const n = sp.closed === false ? sp.pts.length - 1 : sp.pts.length, out = []; for (let i = 0; i < n; i++) for (let k = 0; k <= 24; k++) out.push(segPt(sp, i, k/24)); return out; });
+  const PA = poly(A), PB = poly(B); let m = 0;
+  for (const la of PA) for (const p of la) { let best = Infinity; for (const lb of PB) for (let i = 0; i < lb.length - 1; i++) { const a = lb[i], b = lb[i + 1], vx = b.x - a.x, vy = b.y - a.y, L = vx*vx + vy*vy; let t = L ? ((p.x - a.x)*vx + (p.y - a.y)*vy)/L : 0; t = Math.max(0, Math.min(1, t)); best = Math.min(best, (p.x - a.x - t*vx)**2 + (p.y - a.y - t*vy)**2); } m = Math.max(m, best); }
+  return Math.sqrt(m); };
+function addAnchorAt(f, p) {
+  const o = f.o;
+  if (f.geom) { // ライブコーナーの図形：直線の部分なら丸みはそのまま、丸めた角の上なら角を実際の曲線にしてから追加
+    const u = f.under;
+    if (u && u.d*view.z < 0.05 && !onAnchor(o.subpaths, u)) { const t = clone(o), sp0 = t.subpaths[u.si]; sp0.pts.splice(u.i + 1, 0, Core.splitSeg(sp0.pts[u.i], sp0.pts[(u.i + 1) % sp0.pts.length], u.t)); rekeyCorners(t, u.si, u.i + 1, +1);
+      if (geomDiff(f.geom, dispGeom(t)) < 0.05/view.z) return addAnchorAt2({ o, si: u.si, i: u.i, t: u.t, q: u.q }, false); }
+    pushUndo(snap()); o.subpaths = clone(f.geom); delete o.corners; if (o.live) delete o.live;
+    return addAnchorAt2({ o, si: f.si, i: f.i, t: f.t, q: f.q }, true);
+  }
+  return addAnchorAt2(f, false);
+}
+function addAnchorAt2(f, noUndo) {
+  const o = f.o; if (!noUndo) pushUndo(snap()); if (o.live) delete o.live;
+  const sp = o.subpaths[f.si], a = sp.pts[f.i], b = sp.pts[(f.i + 1) % sp.pts.length]; const np = Core.splitSeg(a, b, f.t); if (Math.hypot(np.x - f.q.x, np.y - f.q.y) > 1e-6 && Core.isLine(a, b)) { np.x = np.ix = np.ox = f.q.x; np.y = np.iy = np.oy = f.q.y; } sp.pts.splice(f.i + 1, 0, np); rekeyCorners(o, f.si, f.i + 1, +1);
   dsel.objs = new Set([o.id]); dsel.pts = new Set([`${o.id}|${f.si}|${f.i + 1}`]); updateEl(o.id); renderOverlay(); msg('アンカーポイントを追加しました', 1200);
 }
 function delAnchorAt(f) {
-  const o = f.o; pushUndo(snap()); if (o.live) delete o.live; const sp = o.subpaths[f.si]; sp.pts.splice(f.pi, 1);
-  if (sp.pts.length < 2) o.subpaths.splice(f.si, 1); dsel.pts.clear();
+  const o = f.o; pushUndo(snap()); if (o.live) delete o.live; const sp = o.subpaths[f.si], N = sp.pts.length, closed = sp.closed !== false;
+  const hasPrev = closed || f.pi > 0, hasNext = closed || f.pi < N - 1;
+  if (hasPrev && hasNext && N >= 3) { const a = sp.pts[(f.pi - 1 + N) % N], m = sp.pts[f.pi], b = sp.pts[(f.pi + 1) % N]; if (a !== b) mergeFit(a, m, b); }
+  sp.pts.splice(f.pi, 1); rekeyCorners(o, f.si, f.pi, -1);
+  if (sp.pts.length < 2) { o.subpaths.splice(f.si, 1); dropSubCorners(o, f.si); } dsel.pts.clear();
   if (!o.subpaths.length) { removeIds([o.id]); dsel.objs.delete(o.id); renderAll(); } else { dsel.objs = new Set([o.id]); updateEl(o.id); renderOverlay(); }
   msg('アンカーポイントを削除しました', 1200);
 }
-const anchAdd = (e, p, h) => { const f = findSeg(p, h); if (f) return addAnchorAt(f); if (h.leafId && get(h.leafId) && get(h.leafId).type === 'path') { dsel.objs = new Set([h.leafId]); renderOverlay(); } msg('パスの線の上（＋が出る位置）をクリックすると追加されます', 1500); };
+const anchAdd = (e, p, h) => { const f = findSeg(p, h); if (f) return addAnchorAt(f, p); if (h.leafId && get(h.leafId) && get(h.leafId).type === 'path') { dsel.objs = new Set([h.leafId]); renderOverlay(); } msg('パスの線の上（＋が出る位置）をクリックすると追加されます', 1500); };
 const anchDel = (e, p, h) => { const f = findAnchor(p, h); if (f) return delAnchorAt(f); if (h.leafId && get(h.leafId) && get(h.leafId).type === 'path') { dsel.objs = new Set([h.leafId]); dsel.pts.clear(); renderOverlay(); } };
 TOOLHANDLERS.addAnchor = { down(e, p, h) { return e.altKey ? anchDel(e, p, h) : anchAdd(e, p, h); } };
 TOOLHANDLERS.delAnchor = { down(e, p, h) { return e.altKey ? anchAdd(e, p, h) : anchDel(e, p, h); } };
@@ -13470,7 +13540,7 @@ const _penDownA = TOOLHANDLERS.pen.down;
 TOOLHANDLERS.pen.down = function (e, p, h) {
   if (!pen && !e.shiftKey && !e.altKey && (sel.size || dsel.objs.size)) {
     const an = findAnchor(p, h, true); if (an && !(an.open && an.end)) { drag = null; return delAnchorAt(an); } // 開いたパスの端点は「続きを描く」ので除く
-    if (!an) { const f = findSeg(p, h, true); if (f) { drag = null; return addAnchorAt(f); } }
+    if (!an) { const f = findSeg(p, h, true); if (f) { drag = null; return addAnchorAt(f, p); } }
   }
   return _penDownA.call(this, e, p, h);
 };
