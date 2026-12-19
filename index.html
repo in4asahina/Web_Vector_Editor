@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Web Vector Editor</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 512 512%22%3E%3Crect width=%22512%22 height=%22512%22 rx=%22104%22 fill=%22%232b2b2b%22/%3E%3Cline x1=%22120%22 y1=%22130%22 x2=%22190%22 y2=%22230%22 stroke=%22%238ab8ef%22 stroke-width=%2210%22/%3E%3Cline x1=%22392%22 y1=%22130%22 x2=%22322%22 y2=%22230%22 stroke=%22%238ab8ef%22 stroke-width=%2210%22/%3E%3Cpath d=%22M120 130 C190 230 220 330 256 392 C292 330 322 230 392 130%22 fill=%22none%22 stroke=%22%232d8ceb%22 stroke-width=%2234%22 stroke-linecap=%22round%22/%3E%3Crect x=%2298%22 y=%22108%22 width=%2244%22 height=%2244%22 fill=%22%23fff%22/%3E%3Crect x=%22370%22 y=%22108%22 width=%2244%22 height=%2244%22 fill=%22%23fff%22/%3E%3Crect x=%22234%22 y=%22370%22 width=%2244%22 height=%2244%22 fill=%22%23ff9a00%22/%3E%3Ccircle cx=%22190%22 cy=%22230%22 r=%2218%22 fill=%22%238ab8ef%22/%3E%3Ccircle cx=%22322%22 cy=%22230%22 r=%2218%22 fill=%22%238ab8ef%22/%3E%3C/svg%3E">
 <style>
 :root{--bg:#2b2b2b;--panel:#323232;--panel2:#3a3a3a;--line:#1f1f1f;--text:#d6d6d6;--dim:#9a9a9a;--accent:#2d8ceb;--paste:#535353;--input:#262626}
 *{box-sizing:border-box}
@@ -255,7 +256,7 @@ body.editHold #stage,body.editHold #stage *{cursor:default!important}
 <body>
 <div id="app">
   <div id="menubar">
-    <div class="logo" title="Web Vector Editor">Vx</div>
+    <div class="logo" title="Web Vector Editor"><svg viewBox="0 0 512 512" width="20" height="20" aria-hidden="true"><path d="M120 130 C190 230 220 330 256 392 C292 330 322 230 392 130" fill="none" stroke="#2d8ceb" stroke-width="50" stroke-linecap="round"/><rect x="90" y="100" width="64" height="64" fill="#fff"/><rect x="358" y="100" width="64" height="64" fill="#fff"/><rect x="224" y="360" width="64" height="64" fill="#ff9a00"/></svg></div>
     <div id="menus" style="display:flex"></div>
     <div id="docname"></div>
   </div>
@@ -12794,12 +12795,11 @@ function zipFiles(files) { // [{name, data(Uint8Array)}] 無圧縮 ZIP
   const end = new DataView(new ArrayBuffer(22)); [[0, 0x06054b50, 4], [4, 0, 2], [6, 0, 2], [8, files.length, 2], [10, files.length, 2], [12, cdLen, 4], [16, off, 4], [20, 0, 2]].forEach(([o, v, n]) => n === 4 ? end.setUint32(o, v, true) : end.setUint16(o, v, true));
   const all = [...parts, ...cds, new Uint8Array(end.buffer)]; const out = new Uint8Array(all.reduce((s, p) => s + p.length, 0)); let o = 0; for (const p of all) { out.set(p, o); o += p.length; } return out;
 }
+/* アプリのアイコン（案A：ベジェの「V」）。メニューバーのロゴ・ブラウザのタブと同じ図柄 */
+const APP_ICON_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="104" fill="#2b2b2b"/><line x1="120" y1="130" x2="190" y2="230" stroke="#8ab8ef" stroke-width="10"/><line x1="392" y1="130" x2="322" y2="230" stroke="#8ab8ef" stroke-width="10"/><path d="M120 130 C190 230 220 330 256 392 C292 330 322 230 392 130" fill="none" stroke="#2d8ceb" stroke-width="34" stroke-linecap="round"/><rect x="98" y="108" width="44" height="44" fill="#fff"/><rect x="370" y="108" width="44" height="44" fill="#fff"/><rect x="234" y="370" width="44" height="44" fill="#ff9a00"/><circle cx="190" cy="230" r="18" fill="#8ab8ef"/><circle cx="322" cy="230" r="18" fill="#8ab8ef"/></svg>';
 async function iconPNG(size) {
-  const c = document.createElement('canvas'); c.width = c.height = size; const x = c.getContext('2d'), k = size/512;
-  x.fillStyle = '#2b2b2b'; x.beginPath(); x.roundRect ? x.roundRect(0, 0, size, size, 96*k) : x.rect(0, 0, size, size); x.fill();
-  x.strokeStyle = '#2d8ceb'; x.lineWidth = 28*k; x.lineCap = 'round'; x.beginPath(); x.moveTo(110*k, 380*k); x.bezierCurveTo(170*k, 120*k, 330*k, 120*k, 400*k, 380*k); x.stroke();
-  x.fillStyle = '#ffffff'; for (const [px, py] of [[110, 380], [400, 380]]) { x.fillRect((px - 26)*k, (py - 26)*k, 52*k, 52*k); }
-  x.fillStyle = '#ffffff'; x.font = `bold ${150*k}px sans-serif`; x.textAlign = 'center'; x.fillText('Vx', 256*k, 300*k);
+  const c = document.createElement('canvas'); c.width = c.height = size; const x = c.getContext('2d');
+  const im = new Image(); im.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(APP_ICON_SVG); await im.decode(); x.drawImage(im, 0, 0, size, size);
   const b = await new Promise(r => c.toBlob(r, 'image/png')); return new Uint8Array(await b.arrayBuffer());
 }
 async function exportPWA() {
